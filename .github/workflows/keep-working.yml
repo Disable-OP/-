@@ -64,7 +64,7 @@ permissions:
 
 jobs:
   keep-working:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 14
     steps:
       - name: Check out the watchdog
@@ -106,7 +106,7 @@ jobs:
   chain:
     needs: keep-working
     if: always() && !cancelled()
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Re-enable this workflow if it was disabled

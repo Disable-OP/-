@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   ping:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
       - name: Check out the watchdog
