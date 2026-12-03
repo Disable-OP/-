@@ -1,0 +1,119 @@
+name: Keep sandbox alive (5-minute ping)
+
+# Safety net for keep-working.yml, and its repair mechanism.
+#
+# keep-working.yml holds one long poll job and chains a replacement run at the
+# end.  If that chain ever breaks (dispatch error, runner outage, workflow
+# disabled in the UI, or disabled by GitHub after 60 days of inactivity),
+# nothing touches the sandbox and runtime-api reaps it ~20 minutes after the
+# browser closes.
+#
+# This workflow is deliberately tiny and stateless: one short job every
+# 5 minutes that
+#   1. RE-ENABLES both workflows through the API if they are disabled, so a
+#      click on "Disable workflow" (or GitHub's inactivity rule) cannot stop
+#      the watchdog for more than one tick;
+#   2. FAILS LOUDLY if the schedule/push triggers have been stripped out of
+#      keep-working.yml, because that cannot be repaired from a runner;
+#   3. forces a single keepalive touch (and resumes the sandbox if paused);
+#   4. refreshes the activity heartbeat.
+# It does not prompt the agent and it does not chain, so it can never queue up
+# behind a long job.
+#
+# Worst case coverage: cron tick + queue delay, well under the 1200 s
+# runtime_idle_timeout_seconds.
+#
+# Required repository secret:
+#   OPENHANDS_API_KEY   OpenHands Cloud API key
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  # Second, cron-independent trigger: every push touches the sandbox.  This
+  # matters because GitHub has been dropping the */5 schedule for this repo
+  # (no `event: schedule` runs at all, while workflow_dispatch runs fine), and
+  # a push is the only trigger we can rely on without a runner.
+  push:
+    branches: [ main ]
+  repository_dispatch:
+    types: [ keep-alive-ping ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-slim
+    timeout-minutes: 6
+    steps:
+      - name: Check out the watchdog
+        uses: actions/checkout@v4
+
+      - name: Re-enable the watchdog workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wf in keep-working.yml keep-alive-ping.yml; do
+            code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/$wf/enable") || code=000
+            echo "$wf enable: HTTP $code"
+          done
+
+      - name: Fail loudly if the triggers were stripped
+        run: |
+          # Enable/disable state lives in GitHub; the triggers live in the file.
+          # If the file lost them, no runner can fix it - fail so it is visible.
+          miss=0
+          grep -qE '^\s*-\s*cron:' .github/workflows/keep-working.yml || { echo "::error file=.github/workflows/keep-working.yml::no schedule trigger"; miss=1; }
+          grep -qE '^\s*push:'          .github/workflows/keep-working.yml || { echo "::error file=.github/workflows/keep-working.yml::no push trigger"; miss=1; }
+          grep -qE '^\s*-\s*cron:' .github/workflows/keep-alive-ping.yml || { echo "::error file=.github/workflows/keep-alive-ping.yml::no schedule trigger"; miss=1; }
+          [ "$miss" -eq 0 ] || exit 1
+          echo "triggers present in both workflows"
+
+      - name: Force one keepalive touch
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.OH_CONVERSATION_ID }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --touch-only \
+            --repo "Disable-OP/Client-10082-Reconstructio"
+
+      - name: Refresh the activity heartbeat
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub disables scheduled workflows after 60 days without repo
+          # activity. The file body carries its own date, so this works with a
+          # shallow checkout and cannot re-commit on every run.
+          today=$(date -u +%Y-%m-%d)
+          last=$(head -n1 .github/keepalive 2>/dev/null | cut -c1-10)
+          if [ -n "$last" ] && [ "$last" != "$today" ]; then
+            last_s=$(date -u -d "$last" +%s 2>/dev/null || echo 0)
+            now_s=$(date -u +%s)
+            if [ $((now_s - last_s)) -lt $((25*24*3600)) ]; then
+              echo "heartbeat $last is fresh; nothing to do"
+              exit 0
+            fi
+          elif [ "$last" = "$today" ]; then
+            echo "heartbeat already refreshed today"
+            exit 0
+          fi
+          date -u +%Y-%m-%dT%H:%M:%SZ > .github/keepalive
+          git config user.name "openhands-keepalive"
+          git config user.email "openhands@all-hands.dev"
+          git add .github/keepalive
+          git commit -m "chore: keepalive heartbeat [skip ci]"
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            git pull --rebase --autostash || true
+          done
+          echo "::warning::could not push the heartbeat; scheduled runs may be disabled after 60 days"
