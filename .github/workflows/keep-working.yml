@@ -39,10 +39,12 @@ name: Keep OpenHands conversation working
 # Required repository secret:
 #   OPENHANDS_API_KEY   OpenHands Cloud API key
 #
-# Optional repository variable:
-#   OH_CONVERSATION_ID  conversation to keep alive.  If it is stale or its
-#                       sandbox is MISSING, the script switches to the newest
-#                       live conversation for this repository.
+# Conversation target:
+#   OH_CONVERSATION_ID is pinned below to the current reconstruction chat.
+#   The run also passes --prefer-newest, so a newer chat for the same
+#   repository is picked up automatically; the pinned id is the fallback.
+#   If the target's sandbox is MISSING, the script switches to the newest
+#   live conversation for this repository.
 
 on:
   schedule:
@@ -73,7 +75,7 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.OH_CONVERSATION_ID }}
+          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -81,6 +83,7 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --check \
+            --prefer-newest \
             --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
@@ -88,7 +91,7 @@ jobs:
       - name: Keep the conversation running
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.OH_CONVERSATION_ID }}
+          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
@@ -99,6 +102,7 @@ jobs:
             --poll-seconds 10 \
             --idle-seconds 15 \
             --min-prompt-interval 60 \
+            --prefer-newest \
             --repo "Disable-OP/Client-10082-Reconstructio"
 
   # Always hand off to a replacement run, even if the poll job failed or hit

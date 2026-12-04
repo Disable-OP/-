@@ -77,7 +77,7 @@ jobs:
       - name: Force one keepalive touch
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.OH_CONVERSATION_ID }}
+          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
@@ -85,6 +85,7 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --touch-only \
+            --prefer-newest \
             --repo "Disable-OP/Client-10082-Reconstructio"
 
       - name: Refresh the activity heartbeat

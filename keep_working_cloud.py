@@ -242,7 +242,12 @@ def discover_conversation(
         and not item.get("parent_conversation_id")
         and (not repo or item.get("selected_repository") == repo)
     ]
-    candidates.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
+    # Newest *created* chat, not newest activity: an older conversation kept
+    # alive by its own watchdog has a fresher updated_at and would win.
+    candidates.sort(
+        key=lambda item: item.get("created_at") or item.get("updated_at") or "",
+        reverse=True,
+    )
     for wanted in (LIVE_STATUSES, ("PAUSED",)):
         for item in candidates:
             if item.get("sandbox_status") in wanted:
@@ -275,6 +280,11 @@ def parse_args() -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Switch to the newest live conversation for --repo when the target is gone (default: on)",
+    )
+    parser.add_argument(
+        "--prefer-newest",
+        action="store_true",
+        help="At startup, follow the newest live conversation for --repo instead of --conversation-id",
     )
     parser.add_argument(
         "--api-key-file", help="File containing the OpenHands API key"
@@ -401,6 +411,18 @@ def main() -> int:
         prompt = Path(args.prompt_file).read_text(encoding="utf-8")
 
     target = args.conversation_id
+    if args.prefer_newest and args.repo:
+        found = discover_conversation(api, args.repo, None)
+        if found:
+            log(
+                f"prefer-newest: using {found.get('id')} "
+                f"({found.get('sandbox_status')}) for {args.repo}"
+            )
+            target = str(found.get("id"))
+        else:
+            log(f"prefer-newest: no live conversation for {args.repo}; keeping {target}")
+    elif args.prefer_newest:
+        log("prefer-newest ignored: --repo is required")
     log(f"base_url={args.base_url} conversation={target or '(discover)'}")
 
     if args.check:
