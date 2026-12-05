@@ -148,6 +148,37 @@ jobs:
             exit 1
           fi
 
+      # The */5 schedule for the ping workflow is throttled hard on this repo:
+      # GitHub fired it twice in a 24-hour window instead of 288 times.  The ping
+      # is the only place the keepalive heartbeat is refreshed, so when its
+      # schedule is dropped the heartbeat goes stale and the 60-day inactivity
+      # rule can disable every scheduled workflow here.  Dispatching the ping
+      # from this chain makes the touch and the heartbeat independent of the
+      # scheduler, at the cost of one cheap job per watchdog cycle.
+      - name: Dispatch the ping workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-alive-ping.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          # A missed ping is recoverable on the next cycle, so do not fail the
+          # chain over it; the replacement watchdog matters more.
+          if [ "$code" != "204" ]; then
+            cat /tmp/ping.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
+          fi
+
       - name: Cancel the old run
         env:
           GH_TOKEN: ${{ github.token }}
