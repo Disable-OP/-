@@ -1,0 +1,18 @@
+CONTINUE THE BLOCKMAN GO 10082 RECONSTRUCTION. You stopped, so this is an automatic continuation.
+
+You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: they get separate environments and lose this context. Work directly in this conversation with the terminal and file tools.
+
+Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
+Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
+
+Resume from the current repository state:
+1. `tail -n 40 RECON_PROGRESS.md` and list the newest files in `analysis/` (`ls -t analysis | head -5`). The highest PART_ number there is the last finished unit; the previous chat ended at Part 3210.
+2. Pick the next numbered part (one bounded unit = one finding): either the "Next unit" section of the last PART_ report, or the next unread handler/class anchor.
+3. Make concrete progress now with real evidence:
+   - `python3 analysis/dumpfunc.py 0xADDR` to read a body; `analysis/s2c_handler_bodies.json` and `analysis/vtable_census.json` to find anchors.
+   - Keep `// Original: libBlockMan.so!0x... (N bytes)` anchors in every reconstructed file and run `python3 analysis/anchor_check.py` (must print `bad 0`).
+   - Trust order when the image disagrees with itself: code > .got > .eh_frame. An FDE start is not proof of a callable entry (Part 3209/3210).
+4. Write the finding to `analysis/PART_<n>_<slug>.md` with a BINARY WINS section, append one line to `RECON_PROGRESS.md`, then commit and push to main with a precise message.
+5. Do not stop after a plan. Execute the work and verify it.
+
+Do not ask for permission to continue. Continue working until this run is genuinely blocked, then leave a precise note in RECON_PROGRESS.md for the next continuation.

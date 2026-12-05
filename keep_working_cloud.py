@@ -29,9 +29,18 @@ idempotent and side-effect free, so it is the cheapest safe heartbeat.
 Typical use:
 
     export OPENHANDS_API_KEY=...
-    export OH_CONVERSATION_ID=90d0c82c-de18-4621-87e9-2788ed9e6238
-    python3 keep_working_cloud.py --check
-    nohup python3 keep_working_cloud.py > .watchdog-cloud.log 2>&1 &
+    # Prefer discovery so a new chat is followed without editing anything:
+    python3 keep_working_cloud.py --check --prefer-newest \
+        --repo Disable-OP/Client-10082-Reconstructio \
+        --prompt-file .github/prompts/client-10082-continue.txt
+    nohup python3 keep_working_cloud.py --prefer-newest \
+        --repo Disable-OP/Client-10082-Reconstructio \
+        --prompt-file .github/prompts/client-10082-continue.txt \
+        > .watchdog-cloud.log 2>&1 &
+
+Pinned ids go stale: 90d0c82c-de18-4621-87e9-2788ed9e6238 was the 2026-11-30
+conversation and its sandbox is gone.  Pass --conversation-id only for a one-off
+run against a known chat.
 
 For a finite run (for example a GitHub Actions job):
 

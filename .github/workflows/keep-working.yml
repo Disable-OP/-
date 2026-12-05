@@ -55,6 +55,11 @@ name: Keep OpenHands conversation working
 #   so an old chat kept alive by its own watchdog cannot win.  Set the
 #   OH_CONVERSATION_ID env var (or pass --conversation-id) only to override that
 #   for a one-off run.
+#
+# Continuation prompt:
+#   Versioned in .github/prompts/client-10082-continue.txt and passed with
+#   --prompt-file, so a new chat only needs the discovery to find it - no id and
+#   no prompt text is pinned in this file.
 
 on:
   schedule:
@@ -95,7 +100,8 @@ jobs:
             --check \
             --auth-backoff 0 \
             --prefer-newest \
-            --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            --repo "Disable-OP/Client-10082-Reconstructio" \
+            --prompt-file .github/prompts/client-10082-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
       # would spend ~28 s of the job budget downloading a toolcache.
@@ -116,7 +122,8 @@ jobs:
             --min-prompt-interval 60 \
             --auth-backoff 600 \
             --prefer-newest \
-            --repo "Disable-OP/Client-10082-Reconstructio"
+            --repo "Disable-OP/Client-10082-Reconstructio" \
+            --prompt-file .github/prompts/client-10082-continue.txt
 
   # Always hand off to a replacement run, even if the poll job failed or hit
   # its timeout.  A manual cancel still stops the chain.
