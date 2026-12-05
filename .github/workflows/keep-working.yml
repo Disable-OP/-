@@ -93,6 +93,7 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --check \
+            --auth-backoff 0 \
             --prefer-newest \
             --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
