@@ -81,7 +81,7 @@ jobs:
       - name: Force one keepalive touch
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
+          OH_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
@@ -97,6 +97,16 @@ jobs:
               --prefer-newest \
               --repo "$repo" || echo "::warning::keepalive touch failed for $repo"
           done
+          # Also touch the pinned AI-GD conversation explicitly, so a newer
+          # chat in the same repo cannot starve this sandbox.  --discover
+          # (on by default) falls back to the newest live AI-GD chat if the
+          # pinned id is gone.
+          echo "== keepalive touch: pinned $OH_CONVERSATION_ID"
+          python3 keep_working_cloud.py \
+            --touch-only \
+            --conversation-id "$OH_CONVERSATION_ID" \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            || echo "::warning::keepalive touch failed for the pinned AI-GD conversation"
 
       - name: Ensure both pollers are running
         env:

@@ -47,14 +47,14 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
 # Conversation target:
-#   There is NO pinned conversation id any more.  A new chat creates a new
-#   conversation, so a pinned id goes stale the moment the user starts one and
-#   the watchdog keeps prompting a chat nobody is reading.  Every run now
-#   discovers the newest live (RUNNING, else PAUSED) top-level conversation for
-#   Disable-OP/AI-GD-2.011-Reconstruction, preferring the newest *created* one
-#   so an old chat kept alive by its own watchdog cannot win.  Set the
-#   OH_CONVERSATION_ID env var (or pass --conversation-id) only to override that
-#   for a one-off run.
+#   Pinned to the current live AI-GD conversation
+#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8 (the 2026-12-05 continuation).
+#   keep_working_cloud.py still has --discover on by default: if that
+#   conversation is gone (MISSING), it falls back to the newest live
+#   (RUNNING, else PAUSED) top-level conversation for
+#   Disable-OP/AI-GD-2.011-Reconstruction, so a new chat cannot leave the
+#   watchdog prompting a dead id.  Clear OH_CONVERSATION_ID to return to
+#   pure newest-chat discovery.
 
 on:
   schedule:
@@ -85,7 +85,7 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ''
+          OH_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -94,7 +94,6 @@ jobs:
           python3 keep_working_cloud.py \
             --check \
             --auth-backoff 0 \
-            --prefer-newest \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --prompt-file .github/prompts/ai-gd-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
 
@@ -104,7 +103,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ''
+          OH_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
@@ -116,7 +115,6 @@ jobs:
             --idle-seconds 15 \
             --min-prompt-interval 60 \
             --auth-backoff 600 \
-            --prefer-newest \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --prompt-file .github/prompts/ai-gd-continue.txt
 
