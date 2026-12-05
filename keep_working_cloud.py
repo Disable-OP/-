@@ -324,6 +324,12 @@ def parse_args() -> argparse.Namespace:
         help="Stop after this many prompts; 0 means unlimited (default: 0)",
     )
     parser.add_argument(
+        "--auth-backoff",
+        type=float,
+        default=240.0,
+        help="Seconds to sleep after a rejected key, so the chain cannot hot-loop (default: 240)",
+    )
+    parser.add_argument(
         "--duration",
         type=float,
         default=0.0,
@@ -503,6 +509,13 @@ def main() -> int:
                         "(401/403). Rotate the repository secret; the watchdog "
                         "cannot prompt or keep the sandbox alive until then."
                     )
+                    # The chain job dispatches a replacement run as soon as this
+                    # one ends.  Without a backoff a rejected key turns the
+                    # watchdog into a ~40 s hot loop that burns Actions minutes
+                    # and never does any work.
+                    if args.auth_backoff > 0:
+                        log(f"backing off {args.auth_backoff}s before exiting")
+                        time.sleep(args.auth_backoff)
                     return 3
             else:
                 log(f"status check failed: {text}")

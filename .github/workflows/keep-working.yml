@@ -112,6 +112,7 @@ jobs:
             --poll-seconds 10 \
             --idle-seconds 15 \
             --min-prompt-interval 60 \
+            --auth-backoff 600 \
             --prefer-newest \
             --repo "Disable-OP/Client-10082-Reconstructio"
 
