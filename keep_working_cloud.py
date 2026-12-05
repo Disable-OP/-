@@ -435,6 +435,23 @@ def main() -> int:
             target = str(found.get("id"))
             log(f"discovered {target} ({found.get('sandbox_status')}) for {args.repo}")
     if not target:
+        # Discovery already ran and returned nothing.  Distinguish "the repo has
+        # no live chat" from "the key is dead": the second must be loud and must
+        # back off, or the always-on chain becomes a 30 s hot loop.
+        try:
+            api.search_conversations(limit=1)
+        except Exception as exc:
+            text = str(exc)
+            if "401" in text or "403" in text or "NoCredentialsError" in text:
+                log(
+                    "::error::OPENHANDS_API_KEY is rejected by the API (401/403). "
+                    "Rotate the repository secret; the watchdog cannot prompt or "
+                    "keep the sandbox alive until then."
+                )
+                if args.auth_backoff > 0:
+                    log(f"backing off {args.auth_backoff}s before exiting")
+                    time.sleep(args.auth_backoff)
+                return 3
         log("no live conversation to watch; pass --conversation-id or --repo")
         return 2
     log(f"base_url={args.base_url} conversation={target}")
