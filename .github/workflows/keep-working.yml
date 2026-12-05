@@ -47,11 +47,14 @@ name: Keep OpenHands conversation working
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
 # Conversation target:
-#   OH_CONVERSATION_ID is pinned below to the current reconstruction chat.
-#   The run also passes --prefer-newest, so a newer chat for the same
-#   repository is picked up automatically; the pinned id is the fallback.
-#   If the target's sandbox is MISSING, the script switches to the newest
-#   live conversation for this repository.
+#   There is NO pinned conversation id any more.  A new chat creates a new
+#   conversation, so a pinned id goes stale the moment the user starts one and
+#   the watchdog keeps prompting a chat nobody is reading.  Every run now
+#   discovers the newest live (RUNNING, else PAUSED) top-level conversation for
+#   Disable-OP/Client-10082-Reconstructio, preferring the newest *created* one
+#   so an old chat kept alive by its own watchdog cannot win.  Set the
+#   OH_CONVERSATION_ID env var (or pass --conversation-id) only to override that
+#   for a one-off run.
 
 on:
   schedule:
@@ -82,7 +85,7 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
+          OH_CONVERSATION_ID: ''
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -91,14 +94,14 @@ jobs:
           python3 keep_working_cloud.py \
             --check \
             --prefer-newest \
-            --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
       # would spend ~28 s of the job budget downloading a toolcache.
       - name: Keep the conversation running
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: '859c4dbe-3c07-4c43-8c84-d22ab519cf9c'
+          OH_CONVERSATION_ID: ''
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."

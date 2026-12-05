@@ -423,7 +423,15 @@ def main() -> int:
             log(f"prefer-newest: no live conversation for {args.repo}; keeping {target}")
     elif args.prefer_newest:
         log("prefer-newest ignored: --repo is required")
-    log(f"base_url={args.base_url} conversation={target or '(discover)'}")
+    if not target and args.repo:
+        found = discover_conversation(api, args.repo, None)
+        if found:
+            target = str(found.get("id"))
+            log(f"discovered {target} ({found.get('sandbox_status')}) for {args.repo}")
+    if not target:
+        log("no live conversation to watch; pass --conversation-id or --repo")
+        return 2
+    log(f"base_url={args.base_url} conversation={target}")
 
     if args.check:
         conversation = api.conversation(target) if target else None
