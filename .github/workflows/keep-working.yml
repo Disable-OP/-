@@ -94,11 +94,12 @@ jobs:
           python3 keep_working_cloud.py \
             --check \
             --prefer-newest \
-            --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY"
+            --repo "Disable-OP/Client-10082-Reconstructio" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
       # would spend ~28 s of the job budget downloading a toolcache.
       - name: Keep the conversation running
+        if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ''
