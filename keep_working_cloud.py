@@ -470,6 +470,7 @@ def main() -> int:
     last_status_log = 0.0
     touch_count = 0
     touch_path_override = args.touch_path
+    auth_failures = 0
 
     while not stopping:
         if args.duration and time.monotonic() - started_at >= args.duration:
@@ -478,8 +479,25 @@ def main() -> int:
 
         try:
             conversation = api.conversation(target) if target else None
+            auth_failures = 0
         except Exception as exc:  # keep the watchdog alive through transient errors
-            log(f"status check failed: {exc}")
+            # A revoked or expired key is not transient: every poll fails the same
+            # way, the loop never learns the conversation stopped, and the job
+            # still exits 0 - which is how a watchdog can look healthy for hours
+            # while nothing is being prompted.  Fail the step so the run goes red.
+            text = str(exc)
+            if "401" in text or "403" in text or "NoCredentialsError" in text:
+                auth_failures += 1
+                log(f"status check failed ({auth_failures}/3): {text}")
+                if auth_failures >= 3:
+                    log(
+                        "::error::OPENHANDS_API_KEY is rejected by the API "
+                        "(401/403). Rotate the repository secret; the watchdog "
+                        "cannot prompt or keep the sandbox alive until then."
+                    )
+                    return 3
+            else:
+                log(f"status check failed: {text}")
             poll_sleep()
             continue
 

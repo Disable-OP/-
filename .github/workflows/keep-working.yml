@@ -39,6 +39,13 @@ name: Keep OpenHands conversation working
 # Required repository secret:
 #   OPENHANDS_API_KEY   OpenHands Cloud API key
 #
+#   This secret EXPIRES.  When it does, every poll returns
+#   401 {'error': 'NoCredentialsError'}, nothing is prompted, and the sandbox is
+#   eventually reaped.  keep_working_cloud.py now exits 3 after three
+#   consecutive 401/403 responses, so the run goes red and says so instead of
+#   exiting 0 for twelve minutes at a time.  A red keep-working run with
+#   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
+#
 # Conversation target:
 #   OH_CONVERSATION_ID is pinned below to the current reconstruction chat.
 #   The run also passes --prefer-newest, so a newer chat for the same
