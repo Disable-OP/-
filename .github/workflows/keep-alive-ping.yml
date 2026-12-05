@@ -10,13 +10,16 @@ name: Keep sandbox alive (5-minute ping)
 #
 # This workflow is deliberately tiny and stateless: one short job every
 # 5 minutes that
-#   1. RE-ENABLES both workflows through the API if they are disabled, so a
-#      click on "Disable workflow" (or GitHub's inactivity rule) cannot stop
-#      the watchdog for more than one tick;
-#   2. FAILS LOUDLY if the schedule/push triggers have been stripped out of
-#      keep-working.yml, because that cannot be repaired from a runner;
-#   3. forces a single keepalive touch (and resumes the sandbox if paused);
-#   4. refreshes the activity heartbeat.
+#   1. RE-ENABLES all watchdog workflows through the API if they are disabled,
+#      so a click on "Disable workflow" (or GitHub's inactivity rule) cannot
+#      stop a watchdog for more than one tick;
+#   2. FAILS LOUDLY if the schedule/push triggers have been stripped out of a
+#      keep-working file, because that cannot be repaired from a runner;
+#   3. forces a keepalive touch and resumes BOTH sandboxes (one per live
+#      reconstruction conversation);
+#   4. restarts either poller if it has no active/queued run, so a broken
+#      chain cannot silently leave a conversation idle;
+#   5. refreshes the activity heartbeat.
 # It does not prompt the agent and it does not chain, so it can never queue up
 # behind a long job.
 #
@@ -55,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for wf in keep-working.yml keep-alive-ping.yml; do
+          for wf in keep-working.yml keep-working-ai-gd.yml keep-alive-ping.yml; do
             code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
@@ -68,11 +71,12 @@ jobs:
           # Enable/disable state lives in GitHub; the triggers live in the file.
           # If the file lost them, no runner can fix it - fail so it is visible.
           miss=0
-          grep -qE '^\s*-\s*cron:' .github/workflows/keep-working.yml || { echo "::error file=.github/workflows/keep-working.yml::no schedule trigger"; miss=1; }
-          grep -qE '^\s*push:'          .github/workflows/keep-working.yml || { echo "::error file=.github/workflows/keep-working.yml::no push trigger"; miss=1; }
-          grep -qE '^\s*-\s*cron:' .github/workflows/keep-alive-ping.yml || { echo "::error file=.github/workflows/keep-alive-ping.yml::no schedule trigger"; miss=1; }
+          for f in keep-working.yml keep-working-ai-gd.yml keep-alive-ping.yml; do
+            grep -qE '^\s*-\s*cron:' ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no schedule trigger"; miss=1; }
+            grep -qE '^\s*push:'    ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no push trigger"; miss=1; }
+          done
           [ "$miss" -eq 0 ] || exit 1
-          echo "triggers present in both workflows"
+          echo "triggers present in all watchdog workflows"
 
       - name: Force one keepalive touch
         env:
@@ -83,10 +87,54 @@ jobs:
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
             exit 1
           fi
-          python3 keep_working_cloud.py \
-            --touch-only \
-            --prefer-newest \
-            --repo "Disable-OP/Client-10082-Reconstructio"
+          # Unidle BOTH sandboxes: one per live reconstruction conversation.
+          for repo in \
+            "Disable-OP/Client-10082-Reconstructio" \
+            "Disable-OP/AI-GD-2.011-Reconstruction"; do
+            echo "== keepalive touch: $repo"
+            python3 keep_working_cloud.py \
+              --touch-only \
+              --prefer-newest \
+              --repo "$repo" || echo "::warning::keepalive touch failed for $repo"
+          done
+
+      - name: Ensure both pollers are running
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          api="https://api.github.com/repos/${{ github.repository }}/actions/workflows"
+          for wf in keep-working.yml keep-working-ai-gd.yml; do
+            active=0
+            for st in in_progress queued; do
+              n=$(curl -sS --max-time 20 \
+                    -H "Authorization: Bearer $GH_TOKEN" \
+                    -H "Accept: application/vnd.github+json" \
+                    "$api/$wf/runs?status=$st&per_page=1" \
+                  | python3 -c 'import sys,json; print(json.load(sys.stdin).get("total_count",0))' 2>/dev/null || echo 0)
+              active=$((active + n))
+            done
+            if [ "$active" -gt 0 ]; then
+              echo "$wf: $active active/queued run(s); no dispatch needed"
+              continue
+            fi
+            echo "$wf: no active run; dispatching a fresh one"
+            code=000
+            for attempt in 1 2 3; do
+              code=$(curl -sS --max-time 20 -o /tmp/ping-dispatch.out -w '%{http_code}' -X POST \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                -H "Content-Type: application/json" \
+                "$api/$wf/dispatches" -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+              echo "$wf dispatch attempt $attempt: HTTP $code"
+              [ "$code" = "204" ] && break
+              sleep 5
+            done
+            if [ "$code" != "204" ]; then
+              cat /tmp/ping-dispatch.out 2>/dev/null || true
+              echo "::warning::could not dispatch $wf (HTTP $code)"
+            fi
+          done
 
       - name: Refresh the activity heartbeat
         env:

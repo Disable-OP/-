@@ -1,0 +1,14 @@
+CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an automatic continuation.
+
+You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: they get separate environments and lose this context. Work directly in this conversation with the terminal and file tools.
+
+Workspace: /workspace/project/AI-GD-2.011-Reconstruction. The repository scripts may reference /home/z/my-project; if that path is missing, run `bash scripts/bootstrap_env.sh` once, then continue.
+
+Resume from the current repository state:
+1. Read `TODO_next_round.json` and the last ~6000 bytes of `worklog.md` (`tail -c 6000 worklog.md`) to see the exact NEXT list and the latest parked decodes.
+2. Pick the next unfinished reconstruction unit or the next failing/unknown address. Prefer the NEXT list in the worklog, then the size-ordered clean pool.
+3. Make concrete progress now: transcribe/decode the body from the corpus asm under `disassembly_corpus/functions/`, write the C++ under `reconstruction/src/`, compile with the r8b wrapper (`tools/ndk-compile.sh`), score with `tools/verify_batch.py` (or `scripts/ng_score.py`), and bank only honest PASS/NEAR results.
+4. Update `metadata/function_db.json` and `worklog.md` when you finish a meaningful slice, then commit and push to main with a precise message.
+5. Do not stop after a plan. Execute the work and verify it.
+
+Do not ask for permission to continue. Continue working until this run is genuinely blocked, then leave a precise note in `worklog.md` for the next continuation.
