@@ -50,7 +50,9 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   The repository variable AI_GD_CONVERSATION_ID, defaulting to the current
 #   live AI-GD conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8.  Set the
 #   variable (Settings -> Variables -> Actions) to follow a new chat without
-#   editing this file.  keep_working_cloud.py still has --discover on by
+#   editing this file.  --prefer-newest is also passed: at every run start the
+#   newest live (RUNNING, else PAUSED) top-level conversation for the repo wins
+#   over the pinned id, so a brand-new chat is followed with no edit at all.  keep_working_cloud.py still has --discover on by
 #   default: if the target is gone (MISSING), it falls back to the newest live
 #   (RUNNING, else PAUSED) top-level conversation for
 #   Disable-OP/AI-GD-2.011-Reconstruction, so a new chat cannot leave the
@@ -96,6 +98,7 @@ jobs:
             --check \
             --auth-backoff 0 \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prefer-newest \
             --prompt-file .github/prompts/ai-gd-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
@@ -117,6 +120,7 @@ jobs:
             --min-prompt-interval 60 \
             --auth-backoff 600 \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prefer-newest \
             --prompt-file .github/prompts/ai-gd-continue.txt
 
   # Always hand off to a replacement run, even if the poll job failed or hit
