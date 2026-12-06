@@ -12,3 +12,16 @@ Resume from the current repository state:
 5. Do not stop after a plan. Execute the work and verify it.
 
 Do not ask for permission to continue. Continue working until this run is genuinely blocked, then leave a precise note in `worklog.md` for the next continuation.
+
+HARD RULES (these override everything above):
+- NEVER call the `finish` tool and NEVER end your turn before you have changed
+  at least one file under `reconstruction/src/` (or banked a function), compiled
+  it, scored it, updated `metadata/function_db.json` + `worklog.md`, and pushed
+  to main. Ending a turn with no diff is a failure, not a completion.
+- If the build environment is missing, run `bash scripts/bootstrap_env.sh` once
+  and continue. `tools/ndk-compile.sh` and `tools/ndk-compile-r8d.sh` are both
+  valid; for game TUs prefer r8d with `GD_EXCEPTIONS=1`.
+- If you are genuinely blocked, write the exact blocker and the next concrete
+  command in `worklog.md`, commit that note, and only then end the turn.
+- Do not describe a plan as the deliverable. The deliverable is a committed and
+  verified code change.
