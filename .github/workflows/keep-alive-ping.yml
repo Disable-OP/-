@@ -17,8 +17,10 @@ name: Keep sandbox alive (5-minute ping)
 #      keep-working file, because that cannot be repaired from a runner;
 #   3. forces a keepalive touch and resumes BOTH sandboxes (one per live
 #      reconstruction conversation);
-#   4. restarts either poller if it has no active/queued run, so a broken
-#      chain cannot silently leave a conversation idle;
+#   4. restarts either poller if it has no live run, cancelling first any run
+#      that an outage parked in the queue - a dead queued run still counts as
+#      "active", so without this it suppresses every replacement dispatch and
+#      the conversation stays dead (seen 2026-12-07);
 #   5. refreshes the activity heartbeat.
 # It does not prompt the agent and it does not chain, so it can never queue up
 # behind a long job.
@@ -115,6 +117,24 @@ jobs:
         run: |
           api="https://api.github.com/repos/${{ github.repository }}/actions/workflows"
           for wf in keep-working.yml keep-working-ai-gd.yml; do
+            # Cancel runs that an outage parked in the queue (or left hanging
+            # in progress). They still count as "active" below, so without
+            # this a single dead run suppresses every replacement dispatch and
+            # the conversation stays dead. stale_runs.py holds the thresholds.
+            stale=$(curl -sS --max-time 20 \
+                      -H "Authorization: Bearer $GH_TOKEN" \
+                      -H "Accept: application/vnd.github+json" \
+                      "$api/$wf/runs?per_page=30" \
+                    | python3 stale_runs.py 2>/dev/null || true)
+            for rid in $stale; do
+              echo "$wf: cancelling stale run $rid"
+              for action in cancel force-cancel; do
+                curl -sS --max-time 20 -o /dev/null -w "  $action: HTTP %{http_code}\n" \
+                  -X POST -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${{ github.repository }}/actions/runs/$rid/$action" || true
+              done
+            done
             active=0
             for st in in_progress queued; do
               n=$(curl -sS --max-time 20 \
@@ -124,6 +144,9 @@ jobs:
                   | python3 -c 'import sys,json; print(json.load(sys.stdin).get("total_count",0))' 2>/dev/null || echo 0)
               active=$((active + n))
             done
+            # A run cancelled a moment ago still reports as queued for a few
+            # seconds; do not let it suppress the replacement.
+            active=$((active - $(echo $stale | wc -w)))
             if [ "$active" -gt 0 ]; then
               echo "$wf: $active active/queued run(s); no dispatch needed"
               continue
