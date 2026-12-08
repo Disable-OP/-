@@ -156,8 +156,11 @@ jobs:
           rm -f /tmp/work/rom.zip
           curl -L --fail --retry 3 --retry-delay 5 \
             -o /tmp/work/AndVM.apk \
+            "https://github.com/AndVM-Dev/AndVM/releases/download/Android/AndVM-release_v0.0.9_BETA.12.apk"
+          curl -L --fail --retry 3 --retry-delay 5 \
+            -o /tmp/work/AndVM_010.apk \
             "https://github.com/AndVM-Dev/AndVM/releases/download/Android/AndVM-release.apk"
-          ls -lh /tmp/work/AndVM.apk
+          ls -lh /tmp/work/AndVM.apk /tmp/work/AndVM_010.apk
 
       - name: Static ROM checks
         run: |
@@ -216,6 +219,7 @@ jobs:
       - name: Start AndVM guest
         run: |
           set -e
+          adb -s localhost:5555 install -r -g /tmp/work/AndVM_010.apk
           python3 scripts/andvm_drive.py \
             --serial localhost:5555 \
             --mode start \
