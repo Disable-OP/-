@@ -263,6 +263,10 @@ def start_vm(adb, outdir, wait_s):
                 with open(os.path.join(outdir, f"ui-vm-{tab.lower()}.xml"), "w") as fh:
                     fh.write(ET.tostring(tree, encoding="unicode"))
             shot(adb, outdir, f"ui-vm-{tab.lower()}.png")
+            if tab == "Debug" and adb.tap_exact("Enable ADB", timeout=3):
+                time.sleep(2)
+                adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
+                time.sleep(2)
             adb.tap_exact("Overview", timeout=3)
             time.sleep(2)
     started = adb.tap_exact("Start VM", timeout=3)
