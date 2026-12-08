@@ -262,6 +262,17 @@ def start_vm(adb, outdir, wait_s):
             last_shot = time.time()
         time.sleep(10)
     shot(adb, outdir, "11-vm-final.png")
+    r = adb.run(["shell", "dumpsys display"], timeout=60)
+    with open(os.path.join(outdir, "dumpsys-display.txt"), "w") as fh:
+        fh.write(r.stdout or "")
+    r = adb.run(["shell", "dumpsys SurfaceFlinger --list"], timeout=60)
+    with open(os.path.join(outdir, "surfaceflinger-list.txt"), "w") as fh:
+        fh.write(r.stdout or "")
+    for d in range(0, 6):
+        r = adb.run(["exec-out", "screencap", "-d", str(d), "-p"], binary=True)
+        if r.returncode == 0 and r.stdout:
+            with open(os.path.join(outdir, f"display-{d}.png"), "wb") as fh:
+                fh.write(r.stdout)
     return True
 
 
