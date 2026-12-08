@@ -207,7 +207,9 @@ jobs:
           sudo debugfs -w -R "rm /system/etc/init/bootanim.rc" /tmp/work/system.img || true
           sudo debugfs -w -R "write /tmp/work/bootanim.rc /system/etc/init/bootanim.rc" /tmp/work/system.img
           sudo debugfs -R "cat /system/etc/init/bootanim.rc" /tmp/work/system.img | tail -4
+          rm -f /tmp/work/build.prop
           sudo debugfs -R "dump /system/build.prop /tmp/work/build.prop" /tmp/work/system.img
+          sudo chown $(id -u):$(id -g) /tmp/work/build.prop
           grep -q '^debug.sf.nobootanimation=' /tmp/work/build.prop || echo 'debug.sf.nobootanimation=1' >> /tmp/work/build.prop
           grep -q '^ro.setupwizard.mode=' /tmp/work/build.prop || echo 'ro.setupwizard.mode=DISABLED' >> /tmp/work/build.prop
           grep -q '^ro.setupwizard.restore_mode=' /tmp/work/build.prop || echo 'ro.setupwizard.restore_mode=DISABLED' >> /tmp/work/build.prop
