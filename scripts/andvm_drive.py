@@ -102,6 +102,17 @@ class ADB:
                 return needle
         return None
 
+    def tap_exact(self, label, timeout=5):
+        end = time.time() + timeout
+        while time.time() < end:
+            for n in self.nodes():
+                hay = (n["text"].strip() + " " + n["content-desc"].strip()).strip()
+                if hay == label:
+                    print(f"  tap exact {label!r} at {n['bounds']}", flush=True)
+                    return self.tap_node(n)
+            time.sleep(1)
+        return False
+
     def screenshot(self, path):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         r = self.run(["exec-out", "screencap", "-p"], binary=True)
@@ -177,12 +188,12 @@ def import_rom(adb, outdir, uri, mime, wait_s):
         if any(k in text for k in ("import", "next", "partition", "start")):
             break
 
-    for label in ("Next step", "Next", "Continue", "Select partition",
-                  "system", "Import", "Start import", "Confirm", "OK",
-                  "Done"):
-        if adb.tap(label, timeout=2):
-            time.sleep(3)
-            shot(adb, outdir, f"02-{label.replace(' ', '_')}.png")
+    if not adb.tap_exact("Start import", timeout=3):
+        for label in ("Next step", "Next", "Continue", "Start import",
+                      "Confirm", "OK", "Done"):
+            if adb.tap_exact(label, timeout=2):
+                time.sleep(3)
+                shot(adb, outdir, f"02-{label.replace(' ', '_')}.png")
 
     end = time.time() + wait_s
     last_shot = 0.0
