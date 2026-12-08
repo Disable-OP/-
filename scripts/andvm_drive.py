@@ -246,6 +246,26 @@ def import_rom(adb, outdir, uri, mime, wait_s):
     return False
 
 
+
+def enable_adb_ui(adb, outdir):
+    if not adb.tap_exact("Debug", timeout=3):
+        return False
+    time.sleep(2)
+    if not adb.tap_exact("Enable ADB", timeout=3):
+        adb.tap_exact("ADB Debugging", timeout=3)
+    time.sleep(2)
+    adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
+    time.sleep(3)
+    shot(adb, outdir, "10c-adb-enabled.png")
+    tree = adb.dump()
+    if tree is not None:
+        with open(os.path.join(outdir, "ui-vm-debug-enabled.xml"), "w") as fh:
+            fh.write(ET.tostring(tree, encoding="unicode"))
+    adb.tap_exact("Overview", timeout=3)
+    time.sleep(2)
+    return True
+
+
 def start_vm(adb, outdir, wait_s):
     launch(adb, outdir, "10-andvm-main.png")
     if not adb.tap_exact("BoyKisserUI95_system", timeout=3):
@@ -276,19 +296,7 @@ def start_vm(adb, outdir, wait_s):
         adb.tap_any(("Start VM", "Start virtual machine", "Run", "Launch"), timeout=5)
     time.sleep(5)
     shot(adb, outdir, "10b-vm-starting.png")
-    if adb.tap_exact("Debug", timeout=3):
-        time.sleep(2)
-        if adb.tap_exact("Enable ADB", timeout=3):
-            time.sleep(2)
-            adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
-            time.sleep(3)
-            shot(adb, outdir, "10c-adb-enabled.png")
-            tree = adb.dump()
-            if tree is not None:
-                with open(os.path.join(outdir, "ui-vm-debug-enabled.xml"), "w") as fh:
-                    fh.write(ET.tostring(tree, encoding="unicode"))
-        adb.tap_exact("Overview", timeout=3)
-        time.sleep(2)
+    enable_adb_ui(adb, outdir)
     guest = None
     for attempt in (1, 2):
         end = time.time() + wait_s
@@ -305,6 +313,8 @@ def start_vm(adb, outdir, wait_s):
                 if "vm failed to start" in t:
                     print("VM reported start failure", flush=True)
                     break
+                if "package manager is ready" in t or "framework services are ready" in t:
+                    enable_adb_ui(adb, outdir)
             time.sleep(20)
         if guest is not None:
             break
