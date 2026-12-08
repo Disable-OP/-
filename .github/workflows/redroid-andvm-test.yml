@@ -100,7 +100,7 @@ jobs:
           sudo chown -R "$USER":"$USER" /mnt/redroid-data /mnt/work
           mkdir -p artifacts
           df -h /mnt
-          sudo docker pull "redroid/redroid:${TAG}"
+          timeout 300 sudo docker pull "redroid/redroid:${TAG}"
           sudo docker run -itd --rm --privileged --name redroid \
             -v /dev/binderfs:/dev/binderfs:rw \
             -v /mnt/redroid-data:/data \
@@ -115,8 +115,8 @@ jobs:
           WAIT="${{ github.event.inputs.boot_wait_seconds || '240' }}"
           BOOTED=0
           for i in $(seq 1 $((WAIT / 5))); do
-            adb connect localhost:5555 >/dev/null 2>&1 || true
-            BOOT=$(adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
+            BOOT=$(timeout 15 adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             if [ "$BOOT" = "1" ]; then
               echo "ReDroid boot_completed after $((i * 5))s"
               BOOTED=1
@@ -134,8 +134,8 @@ jobs:
             sudo docker logs redroid 2>&1 | tail -300
             exit 1
           fi
-          adb -s localhost:5555 shell getprop ro.product.cpu.abi
-          adb -s localhost:5555 shell getprop ro.build.version.sdk
+          timeout 20 adb -s localhost:5555 shell getprop ro.product.cpu.abi
+          timeout 20 adb -s localhost:5555 shell getprop ro.build.version.sdk
 
       - name: Download ROM and AndVM
         env:
