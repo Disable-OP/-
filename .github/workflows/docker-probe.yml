@@ -1,0 +1,36 @@
+name: Docker arm64 probe
+"on":
+  push:
+    branches:
+      - docker-probe
+jobs:
+  probe:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Docker info
+        run: |
+          set -x
+          uname -a
+          getconf PAGESIZE
+          docker version
+          timeout 30 sudo docker info
+          df -h
+      - name: Pull hello world
+        run: |
+          set -x
+          timeout 90 sudo docker pull hello-world
+          timeout 30 sudo docker run --rm hello-world
+      - name: Pull redroid manifest
+        run: |
+          set -x
+          timeout 90 sudo docker manifest inspect redroid/redroid:14.0.0-latest | head -40
+      - name: Binder
+        run: |
+          set -x
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends linux-modules-extra-$(uname -r) android-tools-adb
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo mkdir -p /dev/binderfs
+          sudo mount -t binder binder /dev/binderfs
+          ls -la /dev/binderfs
