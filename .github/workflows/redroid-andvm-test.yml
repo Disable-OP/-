@@ -127,6 +127,10 @@ jobs:
           done
           if [ "$BOOTED" != "1" ]; then
             echo "ReDroid did not boot in ${WAIT}s"
+            timeout 20 sudo docker exec redroid /system/bin/getprop sys.boot_completed || true
+            timeout 20 sudo docker exec redroid /system/bin/getprop init.svc.zygote || true
+            timeout 20 sudo docker exec redroid /system/bin/sh -c 'ps -A | head -30' || true
+            timeout 30 sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -250 || true
             sudo docker logs redroid 2>&1 | tail -300
             exit 1
           fi
