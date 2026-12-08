@@ -219,6 +219,8 @@ jobs:
       - name: Start AndVM guest
         run: |
           set -e
+          adb -s localhost:5555 shell settings put global settings_enable_monitor_phantom_procs false || true
+          adb -s localhost:5555 shell device_config put activity_manager max_phantom_processes 2147483647 || true
           adb -s localhost:5555 install -r -g /tmp/work/AndVM_010.apk
           python3 scripts/andvm_drive.py \
             --serial localhost:5555 \
