@@ -301,6 +301,7 @@ def start_vm(adb, outdir, wait_s):
     for attempt in (1, 2):
         end = time.time() + wait_s
         last_shot = 0.0
+        extra_waits = 0
         while time.time() < end:
             guest = try_vm_adb(adb, outdir)
             if guest is not None:
@@ -313,10 +314,11 @@ def start_vm(adb, outdir, wait_s):
                 if "vm failed to start" in t:
                     print("VM reported start failure", flush=True)
                     break
-                if "startup is taking longer" in t:
+                if "startup is taking longer" in t and extra_waits < 2:
                     print("keeping VM waiting after timeout", flush=True)
                     adb.tap_exact("Keep Waiting", timeout=3)
                     end += 600
+                    extra_waits += 1
                 elif "package manager is ready" in t or "framework services is ready" in t:
                     enable_adb_ui(adb, outdir)
             time.sleep(20)
