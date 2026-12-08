@@ -22,8 +22,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends linux-modules-extra-$(uname -r) android-tools-adb busybox-static
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
-          lsmod | grep binder || true
-          ls -la /dev/binderfs || true
+          sudo mkdir -p /dev/binderfs
+          mountpoint -q /dev/binderfs || sudo mount -t binder binder /dev/binderfs
+          ls -la /dev/binderfs
       - name: ReDroid in-container binderfs
         timeout-minutes: 8
         run: |
@@ -32,13 +33,11 @@ jobs:
           timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
-            -v /bin/busybox:/busybox:ro \
+            -v /dev/binderfs:/dev/binderfs:ro \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
-            --entrypoint /busybox \
             redroid/redroid:14.0.0_64only-latest \
-            sh -c 'mkdir -p /dev/binderfs; mount -t binder binder /dev/binderfs || true; ls -la /dev/binderfs; ln -sf /dev/binderfs/binder /dev/binder; ln -sf /dev/binderfs/hwbinder /dev/hwbinder; ln -sf /dev/binderfs/vndbinder /dev/vndbinder; exec /init "$@"' \
-            -- androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
+            androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400
           sleep 10
           sudo docker ps -a
