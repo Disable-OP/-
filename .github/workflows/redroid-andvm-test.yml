@@ -16,7 +16,7 @@ name: ReDroid ARM64 AndVM ROM test
       redroid_tag:
         description: 'redroid arm64 image tag'
         required: false
-        default: '14.0.0-latest'
+        default: '14.0.0_64only-latest'
       boot_wait_seconds:
         description: 'Seconds to wait for ReDroid boot'
         required: false
@@ -90,27 +90,24 @@ jobs:
       - name: Start ReDroid
         timeout-minutes: 15
         env:
-          TAG: ${{ github.event.inputs.redroid_tag || '14.0.0-latest' }}
+          TAG: ${{ github.event.inputs.redroid_tag || '14.0.0_64only-latest' }}
         run: |
           set -e
-          sudo mkdir -p /mnt/redroid-data /mnt/work
-          sudo chown -R "$USER":"$USER" /mnt/redroid-data /mnt/work
-          mkdir -p artifacts
-          df -h /mnt
+          mkdir -p /tmp/redroid-data /tmp/work artifacts
+          df -h /tmp
           set -x
           timeout 60 sudo docker info
-          timeout 240 sudo docker pull "redroid/redroid:${TAG}"
+          timeout 180 sudo docker pull "redroid/redroid:${TAG}"
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --rm --privileged --name redroid \
             -v /dev/binderfs:/dev/binderfs:rw \
-            -v /mnt/redroid-data:/data \
+            -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
             "redroid/redroid:${TAG}" \
             androidboot.use_memfd=1 \
             androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 \
-            androidboot.redroid_height=2400 \
-            androidboot.redroid_dpi=420
+            androidboot.redroid_height=2400
           sudo docker ps -a
           WAIT="${{ github.event.inputs.boot_wait_seconds || '240' }}"
           BOOTED=0
@@ -142,25 +139,25 @@ jobs:
           ROM_URL: ${{ github.event.inputs.rom_url || 'https://work-2-synojtiguhpfstev.prod-runtime.all-hands.dev/BoyKisserUI95_AndVM.zip' }}
         run: |
           set -e
-          curl -L --fail --retry 3 --retry-delay 5 -o /mnt/work/rom.zip "$ROM_URL"
-          ls -lh /mnt/work/rom.zip
-          unzip -l /mnt/work/rom.zip | head -20
-          ENTRY=$(unzip -Z1 /mnt/work/rom.zip | grep -E '(^|/)system\.img$' | head -1)
+          curl -L --fail --retry 3 --retry-delay 5 -o /tmp/work/rom.zip "$ROM_URL"
+          ls -lh /tmp/work/rom.zip
+          unzip -l /tmp/work/rom.zip | head -20
+          ENTRY=$(unzip -Z1 /tmp/work/rom.zip | grep -E '(^|/)system\.img$' | head -1)
           test -n "$ENTRY"
-          unzip -p /mnt/work/rom.zip "$ENTRY" > /mnt/work/system.img
-          ls -lh /mnt/work/system.img
-          file /mnt/work/system.img
-          sha256sum /mnt/work/system.img | tee artifacts/system.img.sha256
-          rm -f /mnt/work/rom.zip
+          unzip -p /tmp/work/rom.zip "$ENTRY" > /tmp/work/system.img
+          ls -lh /tmp/work/system.img
+          file /tmp/work/system.img
+          sha256sum /tmp/work/system.img | tee artifacts/system.img.sha256
+          rm -f /tmp/work/rom.zip
           curl -L --fail --retry 3 --retry-delay 5 \
-            -o /mnt/work/AndVM.apk \
+            -o /tmp/work/AndVM.apk \
             "https://github.com/AndVM-Dev/AndVM/releases/download/Android/AndVM-release_v0.0.9_BETA.11.apk"
-          ls -lh /mnt/work/AndVM.apk
+          ls -lh /tmp/work/AndVM.apk
 
       - name: Static ROM checks
         run: |
           set -e
-          IMG=/mnt/work/system.img
+          IMG=/tmp/work/system.img
           debugfs -R "cat /system/build.prop" "$IMG" > artifacts/build.prop 2>/dev/null
           grep -q 'ro.build.display.id=BoyKisser.UI.9.5' artifacts/build.prop
           grep -q 'ro.product.model=BoyKisser 9.5' artifacts/build.prop
@@ -188,14 +185,14 @@ jobs:
         run: |
           set -e
           adb -s localhost:5555 shell mkdir -p /sdcard/Download
-          adb -s localhost:5555 push /mnt/work/system.img /sdcard/Download/BoyKisserUI95_system.img
+          adb -s localhost:5555 push /tmp/work/system.img /sdcard/Download/BoyKisserUI95_system.img
           adb -s localhost:5555 shell ls -lh /sdcard/Download/BoyKisserUI95_system.img
-          rm -f /mnt/work/system.img
+          rm -f /tmp/work/system.img
 
       - name: Install AndVM
         run: |
           set -e
-          adb -s localhost:5555 install -r -g /mnt/work/AndVM.apk
+          adb -s localhost:5555 install -r -g /tmp/work/AndVM.apk
           adb -s localhost:5555 shell appops set com.lerist.andvm MANAGE_EXTERNAL_STORAGE allow || true
           adb -s localhost:5555 shell pm grant com.lerist.andvm android.permission.POST_NOTIFICATIONS || true
           adb -s localhost:5555 shell pm list packages | grep com.lerist.andvm
