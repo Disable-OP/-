@@ -217,6 +217,11 @@ jobs:
           grep -q '^ro.sf.nobootanimation=' /tmp/work/build.prop || echo 'ro.sf.nobootanimation=1' >> /tmp/work/build.prop
           grep -q '^persist.sf.nobootanimation=' /tmp/work/build.prop || echo 'persist.sf.nobootanimation=1' >> /tmp/work/build.prop
           grep -q '^ro.boot.nobootanimation=' /tmp/work/build.prop || echo 'ro.boot.nobootanimation=1' >> /tmp/work/build.prop
+          grep -q '^ro.debuggable=' /tmp/work/build.prop || echo 'ro.debuggable=1' >> /tmp/work/build.prop
+          grep -q '^ro.adb.secure=' /tmp/work/build.prop || echo 'ro.adb.secure=0' >> /tmp/work/build.prop
+          grep -q '^persist.sys.usb.config=' /tmp/work/build.prop || echo 'persist.sys.usb.config=adb' >> /tmp/work/build.prop
+          grep -q '^persist.adb.tcp.port=' /tmp/work/build.prop || echo 'persist.adb.tcp.port=5555' >> /tmp/work/build.prop
+          grep -q '^service.adb.tcp.port=' /tmp/work/build.prop || echo 'service.adb.tcp.port=5555' >> /tmp/work/build.prop
           sudo debugfs -w -R "rm /system/build.prop" /tmp/work/system.img || true
           sudo debugfs -w -R "write /tmp/work/build.prop /system/build.prop" /tmp/work/system.img
           sudo debugfs -w -R "rm /system/priv-app/SecSetupWizard_Global/SecSetupWizard_Global.apk" /tmp/work/system.img || true
