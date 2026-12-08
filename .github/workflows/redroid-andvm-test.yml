@@ -201,11 +201,6 @@ jobs:
           adb -s localhost:5555 shell appops set com.lerist.andvm MANAGE_EXTERNAL_STORAGE allow || true
           adb -s localhost:5555 shell pm grant com.lerist.andvm android.permission.POST_NOTIFICATIONS || true
           adb -s localhost:5555 shell pm list packages | grep com.lerist.andvm
-          adb -s localhost:5555 root || true
-          sleep 2
-          adb -s localhost:5555 wait-for-device
-          adb -s localhost:5555 shell pm disable-user --user 0 com.lerist.andvm/a.l.a || true
-          adb -s localhost:5555 shell pm disable-user --user 0 com.lerist.andvm/a.m.a || true
           adb -s localhost:5555 shell dumpsys package com.lerist.andvm \
             | head -80 > artifacts/andvm-package.txt || true
 
@@ -221,6 +216,11 @@ jobs:
       - name: Start AndVM guest
         run: |
           set -e
+          adb -s localhost:5555 root || true
+          sleep 3
+          adb -s localhost:5555 wait-for-device
+          adb -s localhost:5555 shell pm disable-user --user 0 com.lerist.andvm/a.l.a || true
+          adb -s localhost:5555 shell pm disable-user --user 0 com.lerist.andvm/a.m.a || true
           python3 scripts/andvm_drive.py \
             --serial localhost:5555 \
             --mode start \
