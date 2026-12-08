@@ -5,7 +5,7 @@ name: Docker arm64 probe
       - docker-probe
 jobs:
   probe:
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
     steps:
       - name: Docker info
@@ -15,17 +15,19 @@ jobs:
           getconf PAGESIZE
           docker version
           timeout 30 sudo docker info
+          grep binder /proc/filesystems || true
           df -h
-      - name: Binder module only
+      - name: Binder builtin
         run: |
           set -x
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends linux-modules-extra-$(uname -r) android-tools-adb busybox-static
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo apt-get install -y --no-install-recommends android-tools-adb
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
+          grep binder /proc/filesystems || true
           sudo mkdir -p /dev/binderfs
           mountpoint -q /dev/binderfs || sudo mount -t binder binder /dev/binderfs
           ls -la /dev/binderfs
-      - name: ReDroid in-container binderfs
+      - name: ReDroid 16 binderfs bind
         timeout-minutes: 8
         run: |
           set -x
@@ -33,24 +35,22 @@ jobs:
           timeout 180 sudo docker pull redroid/redroid:16.0.0_64only-latest
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
+            -v /dev/binderfs:/dev/binderfs:rw \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
             redroid/redroid:16.0.0_64only-latest \
             androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400
-          sleep 10
-          sudo docker ps -a
-          sudo docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}' redroid || true
-          sudo docker logs redroid 2>&1 | tail -120
-          sudo docker exec redroid /system/bin/getprop sys.boot_completed || true
-          sudo docker exec redroid /system/bin/getprop init.svc.zygote || true
-          sudo docker exec redroid /system/bin/sh -c 'ls -l /dev/binder /dev/hwbinder /dev/vndbinder; ps -A | head -30' || true
-          sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -120 || true
-          for i in $(seq 1 18); do
-            timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
+          sleep 5
+          timeout 20 sudo docker ps -a || true
+          timeout 20 sudo docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' redroid || true
+          timeout 20 sudo docker logs redroid 2>&1 | tail -80 || true
+          for i in $(seq 1 36); do
+            timeout 20 adb connect localhost:5555 >/dev/null 2>&1 || true
             B=$(timeout 15 adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             echo "t=$((i*5)) boot=$B"
             [ "$B" = "1" ] && break
             sleep 5
           done
-          sudo docker logs redroid 2>&1 | tail -120
+          timeout 20 sudo docker exec redroid /system/bin/getprop sys.boot_completed || true
+          timeout 20 sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -60 || true
