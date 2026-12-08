@@ -142,8 +142,11 @@ def dismiss_release_notes(adb, outdir, tag):
                 time.sleep(2)
                 shot(adb, outdir, f"00b-{tag}.png")
                 return True
-        adb.sh("input swipe 540 1500 540 400 300")
+        adb.sh("input tap 50 1200")
+        time.sleep(1)
+        adb.sh("input swipe 540 1500 540 400 1000")
         time.sleep(2)
+    adb.sh("input keyevent 4")
     adb.sh("input keyevent 4")
     time.sleep(1)
     shot(adb, outdir, f"00b-{tag}.png")
@@ -153,8 +156,8 @@ def dismiss_release_notes(adb, outdir, tag):
 def import_rom(adb, outdir, uri, mime, wait_s):
     adb.wake()
     adb.sh("settings put secure immersive_mode_confirmations confirmed")
-    launch(adb, outdir, "00-andvm-home.png")
-    dismiss_release_notes(adb, outdir, "home-dismissed")
+    adb.sh(f"am force-stop {ANDVM}")
+    time.sleep(2)
 
     candidates = [(uri, mime)]
     if not uri.startswith("file://"):
