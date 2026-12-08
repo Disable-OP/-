@@ -247,11 +247,7 @@ def import_rom(adb, outdir, uri, mime, wait_s):
 
 
 def start_vm(adb, outdir, wait_s):
-    adb.sh(f"am force-stop {ANDVM}")
-    time.sleep(2)
-    print(adb.sh(f"am start -W -n {ANDVM}/a.p.a"), flush=True)
-    time.sleep(5)
-    shot(adb, outdir, "10-andvm-main.png")
+    launch(adb, outdir, "10-andvm-main.png")
     if not adb.tap_exact("BoyKisserUI95_system", timeout=3):
         adb.tap("BoyKisserUI95_system", timeout=3)
     time.sleep(3)
