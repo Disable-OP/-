@@ -143,6 +143,12 @@ def launch(adb, outdir, name):
 
 
 def dismiss_release_notes(adb, outdir, tag):
+    def save_ui(suffix):
+        r = adb.run(["exec-out", "cat", "/sdcard/window.xml"], binary=True)
+        if r.returncode == 0 and r.stdout:
+            with open(os.path.join(outdir, f"ui-{tag}-{suffix}.xml"), "wb") as fh:
+                fh.write(r.stdout)
+    save_ui("before")
     for attempt in range(8):
         text = adb.text().lower()
         if not ("v0.0.10 beta" in text or "system cloning" in text):
