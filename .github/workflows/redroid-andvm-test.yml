@@ -101,6 +101,7 @@ jobs:
           timeout 60 sudo docker run -d --rm --privileged --name redroid \
             -v /dev/binderfs:/dev/binderfs:rw \
             -v /tmp/redroid-data:/data \
+            -v /tmp/work:/work \
             -p 127.0.0.1:5555:5555 \
             "redroid/redroid:${TAG}" \
             androidboot.use_memfd=1 \
@@ -111,8 +112,7 @@ jobs:
           WAIT="${{ github.event.inputs.boot_wait_seconds || '420' }}"
           BOOTED=0
           for i in $(seq 1 $((WAIT / 5))); do
-            timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
-            BOOT=$(timeout 15 adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            BOOT=$(timeout 15 sudo docker exec redroid /system/bin/getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             if [ "$BOOT" = "1" ]; then
               echo "ReDroid boot_completed after $((i * 5))s"
               BOOTED=1
