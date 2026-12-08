@@ -30,13 +30,12 @@ jobs:
         run: |
           set -x
           mkdir -p /tmp/redroid-data
-          timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
+          timeout 180 sudo docker pull redroid/redroid:16.0.0_64only-latest
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
-            --mount type=bind,source=/dev/binderfs,target=/dev/binderfs,bind-propagation=shared \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
-            redroid/redroid:14.0.0_64only-latest \
+            redroid/redroid:16.0.0_64only-latest \
             androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400
           sleep 10
