@@ -132,17 +132,22 @@ def launch(adb, outdir, name):
 
 
 def dismiss_release_notes(adb, outdir, tag):
-    text = adb.text().lower()
-    if "v0.0.10 beta" in text or "system cloning" in text:
-        adb.sh("input keyevent 4")
-        time.sleep(2)
+    for attempt in range(8):
         text = adb.text().lower()
-        if "v0.0.10 beta" in text or "system cloning" in text:
-            adb.sh("input tap 80 200")
-            time.sleep(1)
-        shot(adb, outdir, f"00b-{tag}.png")
-        return True
-    return False
+        if not ("v0.0.10 beta" in text or "system cloning" in text):
+            return attempt > 0
+        for label in ("Got it", "I understand", "Continue", "Close", "OK",
+                      "Agree", "Start"):
+            if adb.tap(label, timeout=1):
+                time.sleep(2)
+                shot(adb, outdir, f"00b-{tag}.png")
+                return True
+        adb.sh("input swipe 540 1500 540 400 300")
+        time.sleep(2)
+    adb.sh("input keyevent 4")
+    time.sleep(1)
+    shot(adb, outdir, f"00b-{tag}.png")
+    return True
 
 
 def import_rom(adb, outdir, uri, mime, wait_s):
