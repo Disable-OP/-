@@ -16,7 +16,7 @@ name: ReDroid ARM64 AndVM ROM test
       redroid_tag:
         description: 'redroid arm64 image tag'
         required: false
-        default: '16.0.0_64only-latest'
+        default: '15.0.0_64only-latest'
       boot_wait_seconds:
         description: 'Seconds to wait for ReDroid boot'
         required: false
@@ -89,7 +89,7 @@ jobs:
       - name: Start ReDroid
         timeout-minutes: 20
         env:
-          TAG: ${{ github.event.inputs.redroid_tag || '16.0.0_64only-latest' }}
+          TAG: ${{ github.event.inputs.redroid_tag || '15.0.0_64only-latest' }}
         run: |
           set -e
           mkdir -p /tmp/redroid-data /tmp/work artifacts
