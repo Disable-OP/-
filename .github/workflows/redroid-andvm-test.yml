@@ -33,10 +33,6 @@ name: ReDroid ARM64 AndVM ROM test
 permissions:
   contents: read
 
-concurrency:
-  group: redroid-andvm-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
     name: ReDroid ARM64 + AndVM + BoyKisser ROM
