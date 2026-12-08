@@ -313,7 +313,11 @@ def start_vm(adb, outdir, wait_s):
                 if "vm failed to start" in t:
                     print("VM reported start failure", flush=True)
                     break
-                if "package manager is ready" in t or "framework services are ready" in t:
+                if "startup is taking longer" in t:
+                    print("keeping VM waiting after timeout", flush=True)
+                    adb.tap_exact("Keep Waiting", timeout=3)
+                    end += 600
+                elif "package manager is ready" in t or "framework services is ready" in t:
                     enable_adb_ui(adb, outdir)
             time.sleep(20)
         if guest is not None:
