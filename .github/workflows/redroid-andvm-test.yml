@@ -16,11 +16,11 @@ name: ReDroid ARM64 AndVM ROM test
       redroid_tag:
         description: 'redroid arm64 image tag'
         required: false
-        default: '14.0.0_64only-latest'
+        default: '16.0.0_64only-latest'
       boot_wait_seconds:
         description: 'Seconds to wait for ReDroid boot'
         required: false
-        default: '240'
+        default: '420'
       import_wait_seconds:
         description: 'Seconds to wait for AndVM ROM import'
         required: false
@@ -36,7 +36,7 @@ permissions:
 jobs:
   test:
     name: ReDroid ARM64 + AndVM + BoyKisser ROM
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
       - name: Checkout
@@ -64,7 +64,6 @@ jobs:
           set -e
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            linux-modules-extra-$(uname -r) \
             android-tools-adb curl unzip xz-utils \
             python3 e2fsprogs tesseract-ocr
           uname -m
@@ -79,7 +78,7 @@ jobs:
           set -e
           echo "── filesystems before ──"
           grep binder /proc/filesystems || true
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || true
           sudo mkdir -p /dev/binderfs
           if ! mountpoint -q /dev/binderfs; then
             sudo mount -t binder binder /dev/binderfs
@@ -88,9 +87,9 @@ jobs:
           grep binder /proc/filesystems
 
       - name: Start ReDroid
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
-          TAG: ${{ github.event.inputs.redroid_tag || '14.0.0_64only-latest' }}
+          TAG: ${{ github.event.inputs.redroid_tag || '16.0.0_64only-latest' }}
         run: |
           set -e
           mkdir -p /tmp/redroid-data /tmp/work artifacts
@@ -100,9 +99,7 @@ jobs:
           timeout 180 sudo docker pull "redroid/redroid:${TAG}"
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --rm --privileged --name redroid \
-            --device /dev/binderfs/binder:/dev/binder \
-            --device /dev/binderfs/hwbinder:/dev/hwbinder \
-            --device /dev/binderfs/vndbinder:/dev/vndbinder \
+            -v /dev/binderfs:/dev/binderfs:rw \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
             "redroid/redroid:${TAG}" \
@@ -111,7 +108,7 @@ jobs:
             androidboot.redroid_width=1080 \
             androidboot.redroid_height=2400
           sudo docker ps -a
-          WAIT="${{ github.event.inputs.boot_wait_seconds || '240' }}"
+          WAIT="${{ github.event.inputs.boot_wait_seconds || '420' }}"
           BOOTED=0
           for i in $(seq 1 $((WAIT / 5))); do
             timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
