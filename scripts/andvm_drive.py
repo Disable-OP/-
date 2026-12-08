@@ -204,9 +204,13 @@ def import_rom(adb, outdir, uri, mime, wait_s):
             shot(adb, outdir, "99-import-failed.png")
             adb.logcat(os.path.join(outdir, "logcat-andvm.txt"))
             return False
-        if "import complete" in text:
+        if (("import results" in text and "completed" in text)
+                or "100.0%" in text or "import complete" in text):
             print("import complete", flush=True)
             shot(adb, outdir, "03-import-complete.png")
+            adb.tap_exact("View", timeout=3)
+            time.sleep(3)
+            shot(adb, outdir, "03-import-view.png")
             adb.logcat(os.path.join(outdir, "logcat-andvm.txt"))
             return True
         if "start" in text and "import" not in text and "prepar" not in text:
