@@ -254,7 +254,7 @@ def enable_adb_ui(adb, outdir):
     if not adb.tap_exact("Enable ADB", timeout=3):
         adb.tap_exact("ADB Debugging", timeout=3)
     time.sleep(2)
-    adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
+    adb.tap_any(("Turn on", "Enable", "OK", "Confirm", "Allow"), timeout=3)
     time.sleep(3)
     shot(adb, outdir, "10c-adb-enabled.png")
     tree = adb.dump()
@@ -285,7 +285,7 @@ def start_vm(adb, outdir, wait_s):
             shot(adb, outdir, f"ui-vm-{tab.lower()}.png")
             if tab == "Debug" and adb.tap_exact("Enable ADB", timeout=3):
                 time.sleep(2)
-                adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
+                adb.tap_any(("Turn on", "Enable", "OK", "Confirm", "Allow"), timeout=3)
                 time.sleep(2)
             adb.tap_exact("Overview", timeout=3)
             time.sleep(2)
