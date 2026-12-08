@@ -207,6 +207,16 @@ jobs:
           sudo debugfs -w -R "rm /system/etc/init/bootanim.rc" /tmp/work/system.img || true
           sudo debugfs -w -R "write /tmp/work/bootanim.rc /system/etc/init/bootanim.rc" /tmp/work/system.img
           sudo debugfs -R "cat /system/etc/init/bootanim.rc" /tmp/work/system.img | tail -4
+          sudo debugfs -R "dump /system/build.prop /tmp/work/build.prop" /tmp/work/system.img
+          grep -q '^debug.sf.nobootanimation=' /tmp/work/build.prop || echo 'debug.sf.nobootanimation=1' >> /tmp/work/build.prop
+          grep -q '^ro.setupwizard.mode=' /tmp/work/build.prop || echo 'ro.setupwizard.mode=DISABLED' >> /tmp/work/build.prop
+          grep -q '^ro.setupwizard.restore_mode=' /tmp/work/build.prop || echo 'ro.setupwizard.restore_mode=DISABLED' >> /tmp/work/build.prop
+          grep -q '^ro.boot.setupwizard.mode=' /tmp/work/build.prop || echo 'ro.boot.setupwizard.mode=DISABLED' >> /tmp/work/build.prop
+          sudo debugfs -w -R "rm /system/build.prop" /tmp/work/system.img || true
+          sudo debugfs -w -R "write /tmp/work/build.prop /system/build.prop" /tmp/work/system.img
+          sudo debugfs -w -R "rm /system/priv-app/SecSetupWizard_Global/SecSetupWizard_Global.apk" /tmp/work/system.img || true
+          sudo debugfs -w -R "rm /system_ext/priv-app/SetupWizard/SetupWizard.apk" /tmp/work/system.img || true
+          sudo debugfs -R "cat /system/build.prop" /tmp/work/system.img | tail -4
 
       - name: Push ROM into ReDroid
         run: |
