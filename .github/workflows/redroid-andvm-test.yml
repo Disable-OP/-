@@ -1,0 +1,247 @@
+name: ReDroid ARM64 AndVM ROM test
+
+"on":
+  workflow_dispatch:
+    inputs:
+      confirm_dispatch:
+        description: 'Type yes to run this job'
+        required: true
+      rom_url:
+        description: 'Public URL of BoyKisserUI95_AndVM.zip'
+        required: false
+        default: 'https://work-2-synojtiguhpfstev.prod-runtime.all-hands.dev/BoyKisserUI95_AndVM.zip'
+      redroid_tag:
+        description: 'redroid arm64 image tag'
+        required: false
+        default: '14.0.0-latest'
+      boot_wait_seconds:
+        description: 'Seconds to wait for ReDroid boot'
+        required: false
+        default: '240'
+      import_wait_seconds:
+        description: 'Seconds to wait for AndVM ROM import'
+        required: false
+        default: '1800'
+      vm_wait_seconds:
+        description: 'Seconds to wait for the AndVM guest'
+        required: false
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: redroid-andvm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ReDroid ARM64 + AndVM + BoyKisser ROM
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Confirm dispatch
+        run: |
+          set -e
+          test "${{ github.event.inputs.confirm_dispatch }}" = "yes"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/share/swift /opt/az /usr/local/.ghcup \
+            /usr/local/share/chromium /usr/local/share/powershell || true
+          sudo apt-get clean
+          df -h /
+          df -h /mnt || true
+
+      - name: Install dependencies
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            linux-modules-extra-$(uname -r) \
+            android-tools-adb docker.io curl unzip xz-utils \
+            python3 e2fsprogs tesseract-ocr
+          uname -m
+          getconf PAGESIZE
+          adb version
+          docker --version
+          sudo systemctl start docker || true
+
+      - name: Load binderfs
+        run: |
+          set -e
+          echo "── filesystems before ──"
+          grep binder /proc/filesystems || true
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo mkdir -p /dev/binderfs
+          if ! mountpoint -q /dev/binderfs; then
+            sudo mount -t binder binder /dev/binderfs
+          fi
+          ls -la /dev/binderfs/
+          grep binder /proc/filesystems
+
+      - name: Start ReDroid
+        env:
+          TAG: ${{ github.event.inputs.redroid_tag }}
+        run: |
+          set -e
+          mkdir -p /mnt/redroid-data /mnt/work artifacts
+          sudo docker pull "redroid/redroid:${TAG}"
+          sudo docker run -itd --rm --privileged --name redroid \
+            -v /dev/binderfs:/dev/binderfs:rw \
+            -v /mnt/redroid-data:/data \
+            -p 127.0.0.1:5555:5555 \
+            "redroid/redroid:${TAG}" \
+            androidboot.use_memfd=1 \
+            androidboot.redroid_gpu_mode=guest \
+            androidboot.redroid_width=1080 \
+            androidboot.redroid_height=2400 \
+            androidboot.redroid_dpi=420
+          sudo docker logs -f redroid > artifacts/redroid.log 2>&1 &
+          WAIT="${{ github.event.inputs.boot_wait_seconds }}"
+          BOOTED=0
+          for i in $(seq 1 $((WAIT / 5))); do
+            adb connect localhost:5555 >/dev/null 2>&1 || true
+            BOOT=$(adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            if [ "$BOOT" = "1" ]; then
+              echo "ReDroid boot_completed after $((i * 5))s"
+              BOOTED=1
+              break
+            fi
+            if ! sudo docker ps --filter name=redroid --filter status=running | grep -q redroid; then
+              echo "ReDroid container died"
+              sudo docker logs redroid 2>&1 | tail -250
+              exit 1
+            fi
+            sleep 5
+          done
+          if [ "$BOOTED" != "1" ]; then
+            echo "ReDroid did not boot in ${WAIT}s"
+            sudo docker logs redroid 2>&1 | tail -300
+            exit 1
+          fi
+          adb -s localhost:5555 shell getprop ro.product.cpu.abi
+          adb -s localhost:5555 shell getprop ro.build.version.sdk
+
+      - name: Download ROM and AndVM
+        env:
+          ROM_URL: ${{ github.event.inputs.rom_url }}
+        run: |
+          set -e
+          curl -L --fail --retry 3 --retry-delay 5 -o /mnt/work/rom.zip "$ROM_URL"
+          ls -lh /mnt/work/rom.zip
+          unzip -l /mnt/work/rom.zip | head -20
+          ENTRY=$(unzip -Z1 /mnt/work/rom.zip | grep -E '(^|/)system\.img$' | head -1)
+          test -n "$ENTRY"
+          unzip -p /mnt/work/rom.zip "$ENTRY" > /mnt/work/system.img
+          ls -lh /mnt/work/system.img
+          file /mnt/work/system.img
+          sha256sum /mnt/work/system.img | tee artifacts/system.img.sha256
+          rm -f /mnt/work/rom.zip
+          curl -L --fail --retry 3 --retry-delay 5 \
+            -o /mnt/work/AndVM.apk \
+            "https://github.com/AndVM-Dev/AndVM/releases/download/Android/AndVM-release_v0.0.9_BETA.11.apk"
+          ls -lh /mnt/work/AndVM.apk
+
+      - name: Static ROM checks
+        run: |
+          set -e
+          IMG=/mnt/work/system.img
+          debugfs -R "cat /system/build.prop" "$IMG" > artifacts/build.prop 2>/dev/null
+          grep -q 'ro.build.display.id=BoyKisser.UI.9.5' artifacts/build.prop
+          grep -q 'ro.product.model=BoyKisser 9.5' artifacts/build.prop
+          grep -q 'ro.boykisser.version=9.5' artifacts/build.prop
+          debugfs -R "ls /system/fonts" "$IMG" 2>/dev/null > artifacts/fonts.txt
+          debugfs -R "ls /system/media/audio/ringtones" "$IMG" 2>/dev/null > artifacts/ringtones.txt
+          grep -qi 'BK_' artifacts/ringtones.txt
+          debugfs -R "ls /system/overlay" "$IMG" 2>/dev/null > artifacts/overlays.txt
+          grep -q 'BoyKisser' artifacts/overlays.txt
+          debugfs -R "stat /system/media/bootsamsung.webp" "$IMG" 2>/dev/null | grep -q 'Type: regular'
+          debugfs -R "stat /system/media/wallpaper_boykisser.webp" "$IMG" 2>/dev/null | grep -q 'Type: regular'
+          debugfs -R "stat /system/priv-app/BoyKisserUI/BoyKisserUI.apk" "$IMG" 2>/dev/null | grep -q 'Type: regular'
+          debugfs -R "stat /system/priv-app/SecSetupWizard_Global/SecSetupWizard_Global.apk" "$IMG" 2>/dev/null | grep -q 'Type: regular'
+          debugfs -R "stat /system_ext/priv-app/SetupWizard/SetupWizard.apk" "$IMG" 2>/dev/null | grep -q 'Type: regular'
+          e2fsck -fn "$IMG"
+          {
+            echo "static checks passed"
+            echo "sha256: $(cat artifacts/system.img.sha256)"
+            echo "font files: $(tr '\n' ' ' < artifacts/fonts.txt | cut -c1-300)"
+            echo "ringtones: $(tr '\n' ' ' < artifacts/ringtones.txt | cut -c1-300)"
+            echo "overlays: $(tr '\n' ' ' < artifacts/overlays.txt | cut -c1-300)"
+          } | tee artifacts/static-report.txt
+
+      - name: Push ROM into ReDroid
+        run: |
+          set -e
+          adb -s localhost:5555 shell mkdir -p /sdcard/Download
+          adb -s localhost:5555 push /mnt/work/system.img /sdcard/Download/BoyKisserUI95_system.img
+          adb -s localhost:5555 shell ls -lh /sdcard/Download/BoyKisserUI95_system.img
+          rm -f /mnt/work/system.img
+
+      - name: Install AndVM
+        run: |
+          set -e
+          adb -s localhost:5555 install -r -g /mnt/work/AndVM.apk
+          adb -s localhost:5555 shell appops set com.lerist.andvm MANAGE_EXTERNAL_STORAGE allow || true
+          adb -s localhost:5555 shell pm grant com.lerist.andvm android.permission.POST_NOTIFICATIONS || true
+          adb -s localhost:5555 shell pm list packages | grep com.lerist.andvm
+          adb -s localhost:5555 shell dumpsys package com.lerist.andvm \
+            | head -80 > artifacts/andvm-package.txt || true
+
+      - name: Import ROM in AndVM
+        run: |
+          set -e
+          python3 scripts/andvm_drive.py \
+            --serial localhost:5555 \
+            --mode import \
+            --outdir artifacts \
+            --import-wait "${{ github.event.inputs.import_wait_seconds }}"
+
+      - name: Start AndVM guest
+        run: |
+          set -e
+          python3 scripts/andvm_drive.py \
+            --serial localhost:5555 \
+            --mode start \
+            --outdir artifacts \
+            --vm-wait "${{ github.event.inputs.vm_wait_seconds }}"
+
+      - name: Run BoyKisser theme checks in guest
+        run: |
+          set -e
+          python3 scripts/andvm_drive.py \
+            --serial localhost:5555 \
+            --mode test \
+            --outdir artifacts
+
+      - name: OCR screenshots
+        if: always()
+        run: |
+          for f in artifacts/*.png; do
+            [ -f "$f" ] || continue
+            tesseract "$f" "${f%.png}" >/dev/null 2>&1 || true
+          done
+          grep -Ril -E 'BoyKisser|Meow|Kiss|EEK' artifacts/*.txt \
+            > artifacts/ocr-hits.txt 2>/dev/null || true
+          cat artifacts/ocr-hits.txt 2>/dev/null || true
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redroid-andvm-artifacts
+          path: artifacts/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Stop ReDroid
+        if: always()
+        run: |
+          adb disconnect || true
+          sudo docker stop redroid || true
+          sudo umount /dev/binderfs || true
