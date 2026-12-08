@@ -16,32 +16,37 @@ jobs:
           docker version
           timeout 30 sudo docker info
           df -h
-      - name: Binder
+      - name: Binder module only
         run: |
           set -x
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends linux-modules-extra-$(uname -r) android-tools-adb
           sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
-          sudo mkdir -p /dev/binderfs
-          sudo mount -t binder binder /dev/binderfs
-          ls -la /dev/binderfs
-      - name: ReDroid run with binderfs
+          lsmod | grep binder || true
+          ls -la /dev/binderfs || true
+      - name: ReDroid in-container binderfs
         timeout-minutes: 8
         run: |
           set -x
           mkdir -p /tmp/redroid-data
-          timeout 180 sudo docker pull redroid/redroid:16.0.0_64only-latest
+          timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
+          sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
-            --device /dev/binderfs/binder:/dev/binder \
-            --device /dev/binderfs/hwbinder:/dev/hwbinder \
-            --device /dev/binderfs/vndbinder:/dev/vndbinder \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
-            redroid/redroid:16.0.0_64only-latest \
-            androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
+            --entrypoint /system/bin/sh \
+            redroid/redroid:14.0.0_64only-latest \
+            -c 'mkdir -p /dev/binderfs; mount -t binder binder /dev/binderfs || true; ln -sf /dev/binderfs/binder /dev/binder; ln -sf /dev/binderfs/hwbinder /dev/hwbinder; ln -sf /dev/binderfs/vndbinder /dev/vndbinder; exec /init "$@"' \
+            -- androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400
+          sleep 10
           sudo docker ps -a
-          for i in $(seq 1 24); do
+          sudo docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}' redroid || true
+          sudo docker logs redroid 2>&1 | tail -120
+          sudo docker exec redroid /system/bin/getprop sys.boot_completed || true
+          sudo docker exec redroid /system/bin/sh -c 'ps -A | head -30' || true
+          sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -80 || true
+          for i in $(seq 1 18); do
             timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
             B=$(timeout 15 adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
             echo "t=$((i*5)) boot=$B"
