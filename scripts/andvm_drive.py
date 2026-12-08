@@ -319,10 +319,9 @@ def start_vm(adb, outdir, wait_s):
         if guest is not None:
             break
         if attempt == 1:
-            adb.tap_exact("OK", timeout=3)
+            if not adb.tap_exact("Keep Waiting", timeout=3):
+                adb.tap_exact("OK", timeout=3)
             time.sleep(3)
-            if not adb.tap_exact("Start VM", timeout=5):
-                adb.tap_exact("Start virtual machine", timeout=5)
     shot(adb, outdir, "11-vm-final.png")
     r = adb.run(["shell", "dumpsys display"], timeout=60)
     with open(os.path.join(outdir, "dumpsys-display.txt"), "w") as fh:
