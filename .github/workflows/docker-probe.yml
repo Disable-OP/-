@@ -32,11 +32,12 @@ jobs:
           timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
+            -v /bin/busybox:/busybox:ro \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
-            --entrypoint /system/bin/sh \
+            --entrypoint /busybox \
             redroid/redroid:14.0.0_64only-latest \
-            -c 'mkdir -p /dev/binderfs; mount -t binder binder /dev/binderfs || true; ln -sf /dev/binderfs/binder /dev/binder; ln -sf /dev/binderfs/hwbinder /dev/hwbinder; ln -sf /dev/binderfs/vndbinder /dev/vndbinder; exec /init "$@"' \
+            sh -c 'mkdir -p /dev/binderfs; mount -t binder binder /dev/binderfs || true; ls -la /dev/binderfs; ln -sf /dev/binderfs/binder /dev/binder; ln -sf /dev/binderfs/hwbinder /dev/hwbinder; ln -sf /dev/binderfs/vndbinder /dev/vndbinder; exec /init "$@"' \
             -- androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
             androidboot.redroid_width=1080 androidboot.redroid_height=2400
           sleep 10
