@@ -25,6 +25,23 @@ jobs:
         run: |
           set -x
           timeout 90 sudo docker manifest inspect redroid/redroid:14.0.0-latest | head -40
+      - name: ReDroid run
+        timeout-minutes: 8
+        run: |
+          set -x
+          sudo mkdir -p /tmp/redroid-data
+          timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
+          timeout 60 sudo docker run -d --rm --privileged --name redroid \
+            -v /dev/binderfs:/dev/binderfs:rw \
+            -v /tmp/redroid-data:/data \
+            -p 127.0.0.1:5555:5555 \
+            redroid/redroid:14.0.0_64only-latest \
+            androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest
+          sudo docker ps -a
+          sleep 10
+          sudo docker logs redroid 2>&1 | tail -100
+          timeout 30 adb connect localhost:5555 || true
+          timeout 20 adb -s localhost:5555 shell getprop sys.boot_completed || true
       - name: Binder
         run: |
           set -x
