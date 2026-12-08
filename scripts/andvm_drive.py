@@ -358,8 +358,7 @@ def try_vm_adb(adb, outdir):
         vm = ADB(f"localhost:{port}")
         boot = vm.out("getprop sys.boot_completed").strip()
         print(f"  boot_completed={boot!r}", flush=True)
-        if boot == "1":
-            return vm
+        return vm
     return None
 
 
