@@ -258,7 +258,10 @@ def start_vm(adb, outdir, wait_s):
     for tab in ("Debug", "Settings"):
         if adb.tap_exact(tab, timeout=3):
             time.sleep(2)
-            adb.dump(outdir, f"ui-vm-{tab.lower()}.xml")
+            tree = adb.dump()
+            if tree is not None:
+                with open(os.path.join(outdir, f"ui-vm-{tab.lower()}.xml"), "w") as fh:
+                    fh.write(ET.tostring(tree, encoding="unicode"))
             shot(adb, outdir, f"ui-vm-{tab.lower()}.png")
             adb.tap_exact("Overview", timeout=3)
             time.sleep(2)
