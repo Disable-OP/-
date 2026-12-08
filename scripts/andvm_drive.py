@@ -220,6 +220,9 @@ def import_rom(adb, outdir, uri, mime, wait_s):
             adb.tap_exact("View", timeout=3)
             time.sleep(3)
             shot(adb, outdir, "03-import-view.png")
+            adb.tap_exact("Start virtual machine", timeout=5)
+            time.sleep(5)
+            shot(adb, outdir, "03-import-started.png")
             adb.logcat(os.path.join(outdir, "logcat-andvm.txt"))
             return True
         if "start" in text and "import" not in text and "prepar" not in text:
@@ -239,17 +242,11 @@ def import_rom(adb, outdir, uri, mime, wait_s):
 
 
 def start_vm(adb, outdir, wait_s):
-    launch(adb, outdir, "10-andvm-main.png")
-    dismiss_release_notes(adb, outdir, "start-dismissed")
-    if not adb.tap_exact("BoyKisserUI95_system", timeout=3):
-        adb.tap("BoyKisserUI95_system", timeout=3)
-    time.sleep(3)
-    shot(adb, outdir, "10b-vm-detail.png")
-    dismiss_release_notes(adb, outdir, "detail-dismissed")
+    shot(adb, outdir, "10-andvm-main.png")
     if not adb.tap_exact("Start virtual machine", timeout=3):
         adb.tap_any(("Start virtual machine", "Start", "Run", "Launch"), timeout=5)
     time.sleep(5)
-    dismiss_release_notes(adb, outdir, "after-start-dismissed")
+    shot(adb, outdir, "10b-vm-starting.png")
     end = time.time() + wait_s
     last_shot = 0.0
     while time.time() < end:
