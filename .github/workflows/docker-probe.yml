@@ -32,7 +32,9 @@ jobs:
           mkdir -p /tmp/redroid-data
           timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
           timeout 60 sudo docker run -d --rm --privileged --name redroid \
-            -v /dev/binderfs:/dev/binderfs:rw \
+            --device /dev/binderfs/binder:/dev/binder \
+            --device /dev/binderfs/hwbinder:/dev/hwbinder \
+            --device /dev/binderfs/vndbinder:/dev/vndbinder \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
             redroid/redroid:14.0.0_64only-latest \
