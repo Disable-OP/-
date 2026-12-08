@@ -370,6 +370,13 @@ def main():
             print("VM ADB not reachable; screenshots and AndVM logcat only",
                   flush=True)
             adb.screenshot(os.path.join(args.outdir, "21-vm-no-adb.png"))
+            if adb.tap("View error details", timeout=3):
+                time.sleep(2)
+                adb.screenshot(os.path.join(args.outdir, "21-vm-error-details.png"))
+                ui = adb.out("uiautomator dump /sdcard/window.xml >/dev/null 2>&1; cat /sdcard/window.xml")
+                with open(os.path.join(args.outdir, "21-vm-error-details.xml"), "w") as fh:
+                    fh.write(ui)
+            adb.logcat(os.path.join(args.outdir, "logcat-andvm-fail.txt"))
         elif not run_tests(vm, args.outdir):
             sys.exit(2)
 
