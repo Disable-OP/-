@@ -272,6 +272,19 @@ def start_vm(adb, outdir, wait_s):
         adb.tap_any(("Start VM", "Start virtual machine", "Run", "Launch"), timeout=5)
     time.sleep(5)
     shot(adb, outdir, "10b-vm-starting.png")
+    if adb.tap_exact("Debug", timeout=3):
+        time.sleep(2)
+        if adb.tap_exact("Enable ADB", timeout=3):
+            time.sleep(2)
+            adb.tap_any(("Open", "Enable", "OK", "Confirm", "Turn on"), timeout=3)
+            time.sleep(3)
+            shot(adb, outdir, "10c-adb-enabled.png")
+            tree = adb.dump()
+            if tree is not None:
+                with open(os.path.join(outdir, "ui-vm-debug-enabled.xml"), "w") as fh:
+                    fh.write(ET.tostring(tree, encoding="unicode"))
+        adb.tap_exact("Overview", timeout=3)
+        time.sleep(2)
     guest = None
     for attempt in (1, 2):
         end = time.time() + wait_s
@@ -312,7 +325,7 @@ def start_vm(adb, outdir, wait_s):
 
 
 def try_vm_adb(adb, outdir):
-    ports = set(range(5556, 5561))
+    ports = set(range(5556, 5601))
     for port in sorted(ports):
         if port == 5555:
             continue
