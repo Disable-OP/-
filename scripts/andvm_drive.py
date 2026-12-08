@@ -255,6 +255,13 @@ def start_vm(adb, outdir, wait_s):
     ui = adb.out("uiautomator dump /sdcard/window.xml >/dev/null 2>&1; cat /sdcard/window.xml")
     with open(os.path.join(outdir, "ui-vm-detail.xml"), "w") as fh:
         fh.write(ui)
+    for tab in ("Debug", "Settings"):
+        if adb.tap_exact(tab, timeout=3):
+            time.sleep(2)
+            adb.dump(outdir, f"ui-vm-{tab.lower()}.xml")
+            shot(adb, outdir, f"ui-vm-{tab.lower()}.png")
+            adb.tap_exact("Overview", timeout=3)
+            time.sleep(2)
     started = adb.tap_exact("Start VM", timeout=3)
     if not started:
         started = adb.tap_exact("Start virtual machine", timeout=3)

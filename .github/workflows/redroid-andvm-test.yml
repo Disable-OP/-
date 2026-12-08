@@ -228,6 +228,8 @@ jobs:
           sudo debugfs -w -R "rm /system_ext/priv-app/SetupWizard/SetupWizard.apk" /tmp/work/system.img || true
           sudo debugfs -w -R "rm /system/media/bootsamsung.webp" /tmp/work/system.img || true
           sudo debugfs -w -R "rm /system/media/bootsamsungloop.webp" /tmp/work/system.img || true
+          sudo debugfs -w -R "rm /system/bin/bootanimation" /tmp/work/system.img || true
+          sudo debugfs -w -R "rm /system/etc/init/bootanim.rc" /tmp/work/system.img || true
           sudo debugfs -R "cat /system/build.prop" /tmp/work/system.img | tail -4
 
       - name: Push ROM into ReDroid
