@@ -262,20 +262,30 @@ def start_vm(adb, outdir, wait_s):
         adb.tap_any(("Start VM", "Start virtual machine", "Run", "Launch"), timeout=5)
     time.sleep(5)
     shot(adb, outdir, "10b-vm-starting.png")
-    end = time.time() + wait_s
-    last_shot = 0.0
-    while time.time() < end:
-        if try_vm_adb(adb, outdir) is not None:
-            print("guest ADB is up", flush=True)
-            break
-        if time.time() - last_shot > 60:
-            shot(adb, outdir, f"vm-{int(time.time())}.png")
-            last_shot = time.time()
-            t = adb.text().lower()
-            if "vm failed to start" in t:
-                print("VM reported start failure", flush=True)
+    guest = None
+    for attempt in (1, 2):
+        end = time.time() + wait_s
+        last_shot = 0.0
+        while time.time() < end:
+            guest = try_vm_adb(adb, outdir)
+            if guest is not None:
+                print("guest ADB is up", flush=True)
                 break
-        time.sleep(20)
+            if time.time() - last_shot > 60:
+                shot(adb, outdir, f"vm-{attempt}-{int(time.time())}.png")
+                last_shot = time.time()
+                t = adb.text().lower()
+                if "vm failed to start" in t:
+                    print("VM reported start failure", flush=True)
+                    break
+            time.sleep(20)
+        if guest is not None:
+            break
+        if attempt == 1:
+            adb.tap_exact("OK", timeout=3)
+            time.sleep(3)
+            if not adb.tap_exact("Start VM", timeout=5):
+                adb.tap_exact("Start virtual machine", timeout=5)
     shot(adb, outdir, "11-vm-final.png")
     r = adb.run(["shell", "dumpsys display"], timeout=60)
     with open(os.path.join(outdir, "dumpsys-display.txt"), "w") as fh:
