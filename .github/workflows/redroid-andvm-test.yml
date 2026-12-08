@@ -96,7 +96,10 @@ jobs:
           TAG: ${{ github.event.inputs.redroid_tag || '14.0.0-latest' }}
         run: |
           set -e
-          mkdir -p /mnt/redroid-data /mnt/work artifacts
+          sudo mkdir -p /mnt/redroid-data /mnt/work
+          sudo chown -R "$USER":"$USER" /mnt/redroid-data /mnt/work
+          mkdir -p artifacts
+          df -h /mnt
           sudo docker pull "redroid/redroid:${TAG}"
           sudo docker run -itd --rm --privileged --name redroid \
             -v /dev/binderfs:/dev/binderfs:rw \
