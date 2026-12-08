@@ -33,7 +33,9 @@ jobs:
           timeout 180 sudo docker pull redroid/redroid:14.0.0_64only-latest
           sudo docker rm -f redroid || true
           timeout 60 sudo docker run -d --privileged --name redroid \
-            -v /dev/binderfs:/dev/binderfs:ro \
+            --device /dev/binderfs/binder:/dev/binder \
+            --device /dev/binderfs/hwbinder:/dev/hwbinder \
+            --device /dev/binderfs/vndbinder:/dev/vndbinder \
             -v /tmp/redroid-data:/data \
             -p 127.0.0.1:5555:5555 \
             redroid/redroid:14.0.0_64only-latest \
@@ -44,8 +46,9 @@ jobs:
           sudo docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.Error}}' redroid || true
           sudo docker logs redroid 2>&1 | tail -120
           sudo docker exec redroid /system/bin/getprop sys.boot_completed || true
-          sudo docker exec redroid /system/bin/sh -c 'ps -A | head -30' || true
-          sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -80 || true
+          sudo docker exec redroid /system/bin/getprop init.svc.zygote || true
+          sudo docker exec redroid /system/bin/sh -c 'ls -l /dev/binder /dev/hwbinder /dev/vndbinder; ps -A | head -30' || true
+          sudo docker exec redroid /system/bin/logcat -d 2>&1 | tail -120 || true
           for i in $(seq 1 18); do
             timeout 30 adb connect localhost:5555 >/dev/null 2>&1 || true
             B=$(timeout 15 adb -s localhost:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
