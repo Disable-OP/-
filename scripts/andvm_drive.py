@@ -41,7 +41,7 @@ class ADB:
 
     def dump(self):
         for _ in range(5):
-            r = self.sh("uiautomator dump /sdcard/window.xml")
+            r = self.sh("uiautomator dump /sdcard/window.xml", timeout=45)
             blob = (r.stdout or "") + (r.stderr or "")
             if "dumped" not in blob.lower() and r.returncode != 0:
                 time.sleep(1)
@@ -271,6 +271,10 @@ def start_vm(adb, outdir, wait_s):
         if time.time() - last_shot > 60:
             shot(adb, outdir, f"vm-{int(time.time())}.png")
             last_shot = time.time()
+            t = adb.text().lower()
+            if "vm failed to start" in t:
+                print("VM reported start failure", flush=True)
+                break
         time.sleep(20)
     shot(adb, outdir, "11-vm-final.png")
     r = adb.run(["shell", "dumpsys display"], timeout=60)
