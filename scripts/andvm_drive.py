@@ -252,8 +252,14 @@ def start_vm(adb, outdir, wait_s):
         adb.tap("BoyKisserUI95_system", timeout=3)
     time.sleep(3)
     shot(adb, outdir, "10b-vm-detail.png")
-    if not adb.tap_exact("Start virtual machine", timeout=3):
-        adb.tap_any(("Start virtual machine", "Start", "Run", "Launch"), timeout=5)
+    ui = adb.out("uiautomator dump /sdcard/window.xml >/dev/null 2>&1; cat /sdcard/window.xml")
+    with open(os.path.join(outdir, "ui-vm-detail.xml"), "w") as fh:
+        fh.write(ui)
+    started = adb.tap_exact("Start VM", timeout=3)
+    if not started:
+        started = adb.tap_exact("Start virtual machine", timeout=3)
+    if not started:
+        adb.tap_any(("Start VM", "Start virtual machine", "Run", "Launch"), timeout=5)
     time.sleep(5)
     shot(adb, outdir, "10b-vm-starting.png")
     end = time.time() + wait_s
