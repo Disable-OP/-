@@ -134,6 +134,8 @@ jobs:
             sudo docker logs redroid 2>&1 | tail -300
             exit 1
           fi
+          timeout 30 adb connect localhost:5555 || true
+          timeout 60 adb -s localhost:5555 wait-for-device || true
           timeout 20 adb -s localhost:5555 shell getprop ro.product.cpu.abi
           timeout 20 adb -s localhost:5555 shell getprop ro.build.version.sdk
 
