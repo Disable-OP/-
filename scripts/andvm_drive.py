@@ -131,10 +131,25 @@ def launch(adb, outdir, name):
     shot(adb, outdir, name)
 
 
+def dismiss_release_notes(adb, outdir, tag):
+    text = adb.text().lower()
+    if "v0.0.10 beta" in text or "system cloning" in text:
+        adb.sh("input keyevent 4")
+        time.sleep(2)
+        text = adb.text().lower()
+        if "v0.0.10 beta" in text or "system cloning" in text:
+            adb.sh("input tap 80 200")
+            time.sleep(1)
+        shot(adb, outdir, f"00b-{tag}.png")
+        return True
+    return False
+
+
 def import_rom(adb, outdir, uri, mime, wait_s):
     adb.wake()
     adb.sh("settings put secure immersive_mode_confirmations confirmed")
     launch(adb, outdir, "00-andvm-home.png")
+    dismiss_release_notes(adb, outdir, "home-dismissed")
 
     candidates = [(uri, mime)]
     if not uri.startswith("file://"):
@@ -148,6 +163,7 @@ def import_rom(adb, outdir, uri, mime, wait_s):
             f'-t "{candidate_mime}" -n {IMPORT} --grant-read-uri-permission')
         print((r.stdout or "").strip()[:800], flush=True)
         time.sleep(8)
+        dismiss_release_notes(adb, outdir, "import-dismissed")
         shot(adb, outdir, "01-import-screen.png")
         text = adb.text().lower()
         if any(k in text for k in ("import", "next", "partition", "start")):
