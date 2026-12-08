@@ -265,13 +265,13 @@ def start_vm(adb, outdir, wait_s):
     end = time.time() + wait_s
     last_shot = 0.0
     while time.time() < end:
-        text = adb.text().lower()
-        if any(k in text for k in ("starting", "running", "android system")):
-            print("VM start text seen", flush=True)
-        if time.time() - last_shot > 30:
+        if try_vm_adb(adb, outdir) is not None:
+            print("guest ADB is up", flush=True)
+            break
+        if time.time() - last_shot > 60:
             shot(adb, outdir, f"vm-{int(time.time())}.png")
             last_shot = time.time()
-        time.sleep(10)
+        time.sleep(20)
     shot(adb, outdir, "11-vm-final.png")
     r = adb.run(["shell", "dumpsys display"], timeout=60)
     with open(os.path.join(outdir, "dumpsys-display.txt"), "w") as fh:
@@ -288,12 +288,7 @@ def start_vm(adb, outdir, wait_s):
 
 
 def try_vm_adb(adb, outdir):
-    text = adb.text()
-    ports = set()
-    for m in re.finditer(r"(?:127\.0\.0\.1|localhost|0\.0\.0\.0):(\d{4,5})", text):
-        ports.add(int(m.group(1)))
-    for p in range(5556, 5561):
-        ports.add(p)
+    ports = set(range(5556, 5561))
     for port in sorted(ports):
         if port == 5555:
             continue
