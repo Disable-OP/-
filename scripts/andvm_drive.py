@@ -242,7 +242,11 @@ def import_rom(adb, outdir, uri, mime, wait_s):
 
 
 def start_vm(adb, outdir, wait_s):
-    shot(adb, outdir, "10-andvm-main.png")
+    launch(adb, outdir, "10-andvm-main.png")
+    if not adb.tap_exact("BoyKisserUI95_system", timeout=3):
+        adb.tap("BoyKisserUI95_system", timeout=3)
+    time.sleep(3)
+    shot(adb, outdir, "10b-vm-detail.png")
     if not adb.tap_exact("Start virtual machine", timeout=3):
         adb.tap_any(("Start virtual machine", "Start", "Run", "Launch"), timeout=5)
     time.sleep(5)
