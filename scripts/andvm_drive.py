@@ -149,6 +149,11 @@ def dismiss_release_notes(adb, outdir, tag):
             with open(os.path.join(outdir, f"ui-{tag}-{suffix}.xml"), "wb") as fh:
                 fh.write(r.stdout)
     save_ui("before")
+    for cmd, name in ((["shell", "dumpsys", "window", "windows"], "windows"),
+                      (["shell", "dumpsys", "activity", "top"], "activity-top")):
+        r = adb.run(cmd, timeout=60)
+        with open(os.path.join(outdir, f"{name}.txt"), "w") as fh:
+            fh.write(r.stdout or "")
     for attempt in range(8):
         text = adb.text().lower()
         if not ("v0.0.10 beta" in text or "system cloning" in text):
