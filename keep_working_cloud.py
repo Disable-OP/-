@@ -264,6 +264,24 @@ def discover_conversation(
     return None
 
 
+def discover_with_wait(
+    api: CloudApi, repo: str | None, exclude: str | None, wait: float
+) -> dict[str, Any] | None:
+    """Discovery retried for `wait` seconds.
+
+    A brand-new chat can appear in search before `selected_repository` is populated, so a
+    single immediate lookup misses it and the chained watchdog exits 2.  Retrying covers the
+    gap without pinning an id that goes stale on the next chat.
+    """
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        found = discover_conversation(api, repo, exclude)
+        if found or time.monotonic() >= deadline:
+            return found
+        log(f"no live conversation for {repo} yet; retrying in 15s")
+        time.sleep(15)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Keep an OpenHands Cloud conversation working through the public API."
@@ -289,6 +307,12 @@ def parse_args() -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Switch to the newest live conversation for --repo when the target is gone (default: on)",
+    )
+    parser.add_argument(
+        "--discover-wait",
+        type=float,
+        default=0.0,
+        help="Retry conversation discovery for this many seconds before giving up (default: 0)",
     )
     parser.add_argument(
         "--prefer-newest",
@@ -426,23 +450,18 @@ def main() -> int:
         prompt = Path(args.prompt_file).read_text(encoding="utf-8")
 
     target = args.conversation_id
-    if args.prefer_newest and args.repo:
-        found = discover_conversation(api, args.repo, None)
+    if args.repo and (args.prefer_newest or not target):
+        found = discover_with_wait(api, args.repo, None, args.discover_wait)
         if found:
             log(
                 f"prefer-newest: using {found.get('id')} "
                 f"({found.get('sandbox_status')}) for {args.repo}"
             )
             target = str(found.get("id"))
-        else:
+        elif args.prefer_newest:
             log(f"prefer-newest: no live conversation for {args.repo}; keeping {target}")
     elif args.prefer_newest:
         log("prefer-newest ignored: --repo is required")
-    if not target and args.repo:
-        found = discover_conversation(api, args.repo, None)
-        if found:
-            target = str(found.get("id"))
-            log(f"discovered {target} ({found.get('sandbox_status')}) for {args.repo}")
     if not target:
         # Discovery already ran and returned nothing.  Distinguish "the repo has
         # no live chat" from "the key is dead": the second must be loud and must

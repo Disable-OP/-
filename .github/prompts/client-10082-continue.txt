@@ -5,13 +5,13 @@ You are the same agent in the same conversation and the same workspace. Do not s
 Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
 Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
 
-Resume from the current repository state:
-1. `tail -n 40 RECON_PROGRESS.md` and list the newest files in `analysis/` (`ls -t analysis | head -5`). The highest PART_ number there is the last finished unit; the previous chat ended at Part 3210.
-2. Pick the next numbered part (one bounded unit = one finding): either the "Next unit" section of the last PART_ report, or the next unread handler/class anchor.
-3. Make concrete progress now with real evidence:
-   - `python3 analysis/dumpfunc.py 0xADDR` to read a body; `analysis/s2c_handler_bodies.json` and `analysis/vtable_census.json` to find anchors.
+Resume from the current repository state, never from a remembered part number:
+1. `tail -n 30 RECON_PROGRESS.md` and `ls -t analysis | head -5`. The highest `PART_` number in `analysis/` is the last finished unit; the next Part is that number plus one. Read the last `PART_*.md` for its "NEXT" line and `analysis/NEXT_STEPS.md` for open blockers.
+2. Make concrete progress now with real evidence:
+   - `python3 analysis/dumpfunc.py 0xADDR` to read a body; `analysis/all_names.txt`, `analysis/binder_ctor_census.txt` and `analysis/vtable_census.json` to find anchors.
    - Keep `// Original: libBlockMan.so!0x... (N bytes)` anchors in every reconstructed file and run `python3 analysis/anchor_check.py` (must print `bad 0`).
-   - Trust order when the image disagrees with itself: code > .got > .eh_frame. An FDE start is not proof of a callable entry (Part 3209/3210).
+   - Trust order when the image disagrees with itself: code > .got > .eh_frame. An FDE start is not proof of a callable entry, and a monotonic vtable slot run is not proof of a non-vtable (Part 6535).
+3. If `import capstone` or `import elftools` fails in a fresh sandbox, run `pip install capstone pyelftools` first.
 4. Write the finding to `analysis/PART_<n>_<slug>.md` with a BINARY WINS section, append one line to `RECON_PROGRESS.md`, then commit and push to main with a precise message.
 5. Do not stop after a plan. Execute the work and verify it.
 
