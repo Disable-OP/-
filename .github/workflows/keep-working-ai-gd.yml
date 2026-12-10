@@ -64,7 +64,9 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   later).
 #
 #   To continue a different chat, change the AI_GD_CONVERSATION_ID repository
-#   variable (Settings -> Variables -> Actions); no file edit is needed.
+#   variable (Settings -> Variables -> Actions); no file edit is needed.  A
+#   one-off run can also be started from the Actions UI with a `conversation_id`
+#   input, which overrides the variable for that run only.
 
 on:
   schedule:
@@ -75,6 +77,15 @@ on:
   repository_dispatch:
     types: [ keep-working ]
   workflow_dispatch:
+    inputs:
+      conversation_id:
+        description: "Conversation to continue (blank = AI_GD_CONVERSATION_ID variable)"
+        required: false
+        default: ""
+      duration:
+        description: "Poll window in seconds (keep under 780 for the 14-minute job cap)"
+        required: false
+        default: "720"
 
 concurrency:
   group: keep-working-ai-gd
@@ -95,7 +106,8 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_DURATION: ${{ inputs.duration || '720' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -114,14 +126,15 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_DURATION: ${{ inputs.duration || '720' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
             exit 0
           fi
           python3 keep_working_cloud.py \
-            --duration 720 \
+            --duration "$OH_DURATION" \
             --poll-seconds 10 \
             --idle-seconds 15 \
             --min-prompt-interval 60 \
