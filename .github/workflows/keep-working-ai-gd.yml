@@ -169,7 +169,9 @@ jobs:
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
           code=000
-          for attempt in 1 2 3; do
+          # 6 x 15 s: a GitHub-wide 500/503 ("no healthy upstream") lasts longer
+          # than the old 3 x 5 s window and killed the chain on 2026-12-10.
+          for attempt in 1 2 3 4 5 6; do
             code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
@@ -178,7 +180,7 @@ jobs:
               -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
             echo "dispatch attempt $attempt: HTTP $code"
             [ "$code" = "204" ] && break
-            sleep 5
+            sleep 15
           done
           if [ "$code" != "204" ]; then
             cat /tmp/dispatch.out 2>/dev/null || true
@@ -199,7 +201,7 @@ jobs:
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
           code=000
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 5 6; do
             code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
@@ -208,7 +210,7 @@ jobs:
               -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
             echo "ping dispatch attempt $attempt: HTTP $code"
             [ "$code" = "204" ] && break
-            sleep 5
+            sleep 15
           done
           # A missed ping is recoverable on the next cycle, so do not fail the
           # chain over it; the replacement watchdog matters more.
