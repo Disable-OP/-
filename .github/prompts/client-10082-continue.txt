@@ -61,16 +61,16 @@ R7. ANALYSIS GOES IN analysis/, CODE GOES IN reconstructed/. Part files stay
     short (<= 80 lines) and point at the code they produced, with the
     disassembly addresses that justify each body.
 
+R8. PLACEMENT CHECK BEFORE COMMIT. Run and paste the output into the Part:
+      git status --porcelain | grep -E '^\?\? reconstructed/[^/]+\.(cpp|h|hpp)$'
+    Any line printed means a file is in the wrong place. Move it, do not
+    commit it.
+
 R9. NEVER OVERWRITE AN EXISTING RECONSTRUCTED FILE. Before writing to a
     path, run `git log --oneline -3 -- <path>`. If the file exists, EXTEND it
     (add the new function under its anchor, keep the existing content); do not
     replace it with a shorter stub. Appending is the default; a rewrite needs
     a stated reason in the Part.
-
-R8. PLACEMENT CHECK BEFORE COMMIT. Run and paste the output into the Part:
-      git status --porcelain | grep -E '^\?\? reconstructed/[^/]+\.(cpp|h|hpp)$'
-    Any line printed means a file is in the wrong place. Move it, do not
-    commit it.
 
 =====================================================================
 RESUME PROCEDURE
