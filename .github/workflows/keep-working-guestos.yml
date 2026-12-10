@@ -80,7 +80,7 @@ jobs:
         if: steps.gate.outputs.on == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a1-8bd4-4a04-b6cb-772e8f5dd88d' }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a18bd44a04b6cb772e8f5dd88d' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; GuestOS cannot be continued."
@@ -96,7 +96,7 @@ jobs:
         if: steps.gate.outputs.on == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a1-8bd4-4a04-b6cb-772e8f5dd88d' }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a18bd44a04b6cb772e8f5dd88d' }}
           OH_DURATION: ${{ inputs.duration || '600' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
