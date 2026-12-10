@@ -31,12 +31,26 @@ R4. NO COMMENT-ONLY FILES, no "BODY PENDING" stubs. A body may be left
     unfinished only with a hard blocker: cite the address, the exact bytes,
     and why decoding fails (undecrypted span, data in .text, etc.).
 
-R5. PLACE FILES IN THE ESTABLISHED TREE, never in ad-hoc directories:
-      reconstructed/Src/Blockman/<Class>/<Class>.{h,cpp}
-      reconstructed/engine-core/dev/engine/Src/...
-      reconstructed/logic/Src/...
-    Match neighbouring files: namespace BLOCKMAN, ObjectAlloc base where the
-    vtable shows it, virtual declaration order == vtable slot order.
+R5. FILE PLACEMENT IS MANDATORY. Never write a .cpp/.h at the root of
+    reconstructed/ and never invent a new top-level directory. The tree is
+    already defined by reconstructed/CODEBASE_MAP.md (recovered from __FILE__
+    leaks in the binary). Mirror it exactly:
+      client/Src/Block/...          -> reconstructed/Src/Block/...
+      client/Src/Blockman/cBlock/   -> reconstructed/Src/Blockman/cBlock/...
+      client/Src/Blockman/cItem/    -> reconstructed/Src/Blockman/cItem/...
+      client/Src/Blockman/GUI/      -> reconstructed/Src/Blockman/GUI/...
+      client/Src/Item/...           -> reconstructed/Src/Item/...
+      client/Src/Entity/...         -> reconstructed/Src/Entity/...
+      client/Src/Network/...        -> reconstructed/Src/Network/...
+      client/Src/Core/UI/...        -> reconstructed/Src/Core/UI/...
+      logic/Src/...                 -> reconstructed/logic/Src/...
+      engine-core/...               -> reconstructed/engine-core/...
+    One class per file pair <Class>.h + <Class>.cpp in the directory its
+    original TU lived in. If the class's area is genuinely unknown, put it in
+    the nearest existing area directory and say so in the Part; do NOT create
+    a new directory and do NOT leave it in the root. Mechanical batch output
+    belongs in reconstructed/_archive/, never in the live tree.
+    reconstructed/ root already holds 1685 misplaced files: do not add more.
 
 R6. NEVER INVENT. Every member offset, signature and body must trace to
     decoded instructions. Imports you cannot name stay unnamed and are cited
@@ -46,6 +60,11 @@ R6. NEVER INVENT. Every member offset, signature and body must trace to
 R7. ANALYSIS GOES IN analysis/, CODE GOES IN reconstructed/. Part files stay
     short (<= 80 lines) and point at the code they produced, with the
     disassembly addresses that justify each body.
+
+R8. PLACEMENT CHECK BEFORE COMMIT. Run and paste the output into the Part:
+      git status --porcelain | grep -E '^\?\? reconstructed/[^/]+\.(cpp|h|hpp)$'
+    Any line printed means a file is in the wrong place. Move it, do not
+    commit it.
 
 =====================================================================
 RESUME PROCEDURE
@@ -71,7 +90,7 @@ RESUME PROCEDURE
      a non-vtable (Part 6535).
 4. If `import capstone` or `import elftools` fails in a fresh sandbox, run
    `pip install capstone pyelftools` first.
-5. Write the code (R1-R7), keep `// Original: libBlockMan.so!0x... (N bytes)`
+5. Write the code (R1-R8), keep `// Original: libBlockMan.so!0x... (N bytes)`
    anchors on every function, and run `python3 analysis/anchor_check.py`
    (must print `bad 0`).
 6. Write analysis/PART_<n>_<slug>.md (short, with BINARY WINS and the R3
