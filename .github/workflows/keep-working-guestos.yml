@@ -1,0 +1,116 @@
+name: Keep GuestOS conversation working
+
+# Continues the dedicated GuestOS conversation in
+# Disable-OP/Honor-50-Root-KernelSU-. The mission lives in that repository at
+# guestos/MISSION.md; this workflow only keeps the conversation alive and
+# prompts it when it stops.
+#
+# Deliberately different from the older watchdogs in this repository:
+#   * it is pinned to ONE conversation and passes --no-discover, so it can
+#     never prompt a different chat for the same repository;
+#   * it sends at most ONE continuation per run, because the mission's session
+#     protocol is one bounded task per session;
+#   * it has no chain job and dispatches nothing, because the mission forbids
+#     self-triggering loops;
+#   * it runs hourly, less often than the 30-minute continue workflows;
+#   * it exits at the kill-switch step unless the repository variable
+#     GUESTOS_AUTOMATION is exactly "on".
+#
+# Required repository secret:
+#   OPENHANDS_API_KEY   OpenHands Cloud API key
+#
+# Kill switch:
+#   Repository variable GUESTOS_AUTOMATION=on. Set it to anything else to stop
+#   all GuestOS automation without editing this file.
+#
+# Conversation target:
+#   GUESTOS_CONVERSATION_ID repository variable, falling back to the literal
+#   id below. Change the variable, not the file, to retarget.
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  # A push is the cron-independent trigger the existing watchdogs rely on,
+  # because GitHub drops schedules on this repository. This workflow never
+  # pushes, so the trigger cannot loop.
+  push:
+    branches: [ main ]
+  repository_dispatch:
+    types: [ keep-working-guestos ]
+  workflow_dispatch:
+    inputs:
+      conversation_id:
+        description: "Conversation to continue (blank = GUESTOS_CONVERSATION_ID)"
+        required: false
+        default: ""
+      duration:
+        description: "Poll window in seconds (keep under 780 for the 14-minute job cap)"
+        required: false
+        default: "600"
+
+concurrency:
+  group: keep-working-guestos
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  keep-working:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Kill switch
+        id: gate
+        env:
+          GUESTOS_AUTOMATION: ${{ vars.GUESTOS_AUTOMATION }}
+        run: |
+          if [ "$GUESTOS_AUTOMATION" != "on" ]; then
+            echo "GUESTOS_AUTOMATION is not 'on'; GuestOS automation is disabled." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "on=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the watchdog
+        if: steps.gate.outputs.on == 'true'
+        uses: actions/checkout@v4
+
+      - name: Report conversation and sandbox status
+        if: steps.gate.outputs.on == 'true'
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a1-8bd4-4a04-b6cb-772e8f5dd88d' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; GuestOS cannot be continued."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --check \
+            --auth-backoff 0 \
+            --no-discover \
+            --conversation-id "$OH_CONVERSATION_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the conversation running
+        if: steps.gate.outputs.on == 'true'
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a1-8bd4-4a04-b6cb-772e8f5dd88d' }}
+          OH_DURATION: ${{ inputs.duration || '600' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; GuestOS cannot be continued."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --duration "$OH_DURATION" \
+            --poll-seconds 15 \
+            --idle-seconds 20 \
+            --min-prompt-interval 60 \
+            --max-prompts 1 \
+            --once \
+            --auth-backoff 600 \
+            --no-discover \
+            --conversation-id "$OH_CONVERSATION_ID" \
+            --prompt-file .github/prompts/guestos-continue.txt
