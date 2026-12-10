@@ -65,18 +65,26 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "https://app.all-hands.dev"
-DEFAULT_PROMPT = """CONTINUE THE RECONSTRUCTION. You stopped, so this is an automatic continuation.
+DEFAULT_PROMPT = r"""CONTINUE THE BLOCKMAN GO 10082 RECONSTRUCTION. You stopped, so this is an automatic continuation.
 
-You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: they get separate environments and lose this context. Work directly in this conversation with the terminal and file tools.
+You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes. Work directly in this conversation with the terminal and file tools.
 
-Resume from the current repository state:
-1. Read analysis/WAVE_BRIEF.md and reconstructed/HANDOFF_2026-11-15.md if you have not already.
-2. Pick the next unfinished reconstruction unit or the next failing/unknown address.
-3. Make concrete progress now: transcribe bodies from the 10082 disassembly, keep `// Original: libBlockMan.so!0x... (N bytes)` anchors, record BINARY WINS, and mark honest BODY PENDING reasons.
-4. Update your report under analysis/ when you finish a meaningful slice.
-5. Do not stop after a plan. Execute the work and verify it.
+Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
 
-Do not ask for permission to continue. Continue working until this run is genuinely blocked, then leave a precise note for the next continuation."""
+HARD RULES - a run that breaks these is a FAILED run:
+R1. CODE IS THE DELIVERABLE. Every Part must add or modify real C++ under reconstructed/. Analysis-only Parts are invalid.
+R2. MINIMUM PER PART: a full class header with vtable slot order + verified member offsets, OR >=60 lines of decoded function bodies.
+R3. SELF-CHECK BEFORE COMMIT: `f=<file>; echo "code=$(grep -vcE '^\s*(//|$)' $f) comment=$(grep -cE '^\s*//' $f)"`. If code < comment the file is not finished.
+R4. No comment-only files, no BODY PENDING without a cited blocker (address + bytes).
+R5. PLACEMENT: mirror reconstructed/CODEBASE_MAP.md, e.g. client/Src/Blockman/cBlock/ -> reconstructed/Src/Blockman/cBlock/. NEVER write to the reconstructed/ root and never invent a directory.
+R6. NEVER INVENT members, signatures or bodies; cite unnamed imports by stub address.
+R7. Analysis in analysis/, code in reconstructed/; Part files <=80 lines.
+R8. PLACEMENT CHECK: `git status --porcelain | grep -E '^\?\? reconstructed/[^/]+\.(cpp|h|hpp)$'` must print nothing.
+R9. NEVER OVERWRITE an existing reconstructed file; check `git log -3 -- <path>` and extend it.
+
+Resume from the repository state: read RECON_PROGRESS.md, take the highest PART_ number + 1, read its NEXT line, then decode with analysis/dumpfunc.py and capstone, write the code, run analysis/anchor_check.py (must print `bad 0`), write a short Part, commit and push.
+
+Do not stop after a plan. Continue until this run is genuinely blocked, then leave a precise note in RECON_PROGRESS.md."""
 
 STOP_STATUSES = {
     "idle",
@@ -445,9 +453,15 @@ def report(api: CloudApi, conversation: dict[str, Any], args: argparse.Namespace
 def main() -> int:
     args = parse_args()
     api = CloudApi(args.base_url, resolve_api_key(args))
-    prompt = DEFAULT_PROMPT
-    if args.prompt_file:
-        prompt = Path(args.prompt_file).read_text(encoding="utf-8")
+    # Re-read on every send: a long poll loop outlives edits to the prompt file,
+    # and a stale prompt is silently wrong for the whole run.
+    def load_prompt() -> str:
+        if args.prompt_file:
+            try:
+                return Path(args.prompt_file).read_text(encoding="utf-8")
+            except OSError as exc:
+                log(f"prompt file unreadable ({exc}); using built-in prompt")
+        return DEFAULT_PROMPT
 
     target = args.conversation_id
     if args.repo and (args.prefer_newest or not target):
@@ -701,7 +715,7 @@ def main() -> int:
             last_prompt_at = now
             prompts_sent += 1
         else:
-            code, body = api.send_continuation(str(target), prompt)
+            code, body = api.send_continuation(str(target), load_prompt())
             if code in (200, 201, 204):
                 prompts_sent += 1
                 last_prompt_at = now
