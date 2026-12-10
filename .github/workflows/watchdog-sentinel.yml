@@ -93,8 +93,16 @@ jobs:
                   summary.append("%s: runs HTTP %s" % (wf, exc.code))
                   continue
               items = runs.get("workflow_runs") or []
-              if any(r.get("status") in LIVE for r in items):
-                  summary.append("%s: live, nothing to do" % wf)
+              # A run is live only if it is ALSO young enough to progress. A run
+              # GitHub lost during an outage stays status=queued forever with
+              # jobs=0 and cannot be cancelled (409); counting it as live makes
+              # every revive path a no-op (seen 2026-12-07, id 47900283391).
+              fresh_live = [
+                  r for r in items
+                  if r.get("status") in LIVE and age_seconds(r["created_at"]) < 1800
+              ]
+              if fresh_live:
+                  summary.append("%s: live (%s), nothing to do" % (wf, fresh_live[0]["status"]))
                   continue
               if items:
                   age = age_seconds(items[0]["updated_at"])
