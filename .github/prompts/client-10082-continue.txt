@@ -5,14 +5,78 @@ You are the same agent in the same conversation and the same workspace. Do not s
 Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
 Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
 
-Resume from the current repository state, never from a remembered part number:
-1. `tail -n 30 RECON_PROGRESS.md` and `ls -t analysis | head -5`. The highest `PART_` number in `analysis/` is the last finished unit; the next Part is that number plus one. Read the last `PART_*.md` for its "NEXT" line and `analysis/NEXT_STEPS.md` for open blockers.
-2. Make concrete progress now with real evidence:
-   - `python3 analysis/dumpfunc.py 0xADDR` to read a body; `analysis/all_names.txt`, `analysis/binder_ctor_census.txt` and `analysis/vtable_census.json` to find anchors.
-   - Keep `// Original: libBlockMan.so!0x... (N bytes)` anchors in every reconstructed file and run `python3 analysis/anchor_check.py` (must print `bad 0`).
-   - Trust order when the image disagrees with itself: code > .got > .eh_frame. An FDE start is not proof of a callable entry, and a monotonic vtable slot run is not proof of a non-vtable (Part 6535).
-3. If `import capstone` or `import elftools` fails in a fresh sandbox, run `pip install capstone pyelftools` first.
-4. Write the finding to `analysis/PART_<n>_<slug>.md` with a BINARY WINS section, append one line to `RECON_PROGRESS.md`, then commit and push to main with a precise message.
-5. Do not stop after a plan. Execute the work and verify it.
+=====================================================================
+HARD RULES - NON-NEGOTIABLE. A run that breaks these is a FAILED run.
+=====================================================================
 
-Do not ask for permission to continue. Continue working until this run is genuinely blocked, then leave a precise note in RECON_PROGRESS.md for the next continuation.
+R1. CODE IS THE DELIVERABLE. Every Part must add or modify real C++ under
+    reconstructed/. An analysis-only Part, or a Part that only writes prose,
+    is invalid and must not be committed as a Part.
+
+R2. MINIMUM OUTPUT PER PART - at least one of:
+      * a complete class header: vtable slot declarations in vtable order plus
+        verified member offsets;
+      * >= 60 lines of decoded function bodies in a .cpp;
+      * >= 60 new code lines added to an existing reconstructed file.
+    "Investigated X and found it hard" is not a Part. Nine consecutive Parts
+    of commentary with ~100 code lines total is the failure this rule exists
+    to stop.
+
+R3. SELF-CHECK BEFORE COMMIT. For every file you touch under reconstructed/,
+    run and paste into the Part file:
+      f=<file>; echo "code=$(grep -vcE '^\s*(//|$)' $f) comment=$(grep -cE '^\s*//' $f)"
+    If code < comment, the file is NOT finished. Fix it or do not commit it.
+
+R4. NO COMMENT-ONLY FILES, no "BODY PENDING" stubs. A body may be left
+    unfinished only with a hard blocker: cite the address, the exact bytes,
+    and why decoding fails (undecrypted span, data in .text, etc.).
+
+R5. PLACE FILES IN THE ESTABLISHED TREE, never in ad-hoc directories:
+      reconstructed/Src/Blockman/<Class>/<Class>.{h,cpp}
+      reconstructed/engine-core/dev/engine/Src/...
+      reconstructed/logic/Src/...
+    Match neighbouring files: namespace BLOCKMAN, ObjectAlloc base where the
+    vtable shows it, virtual declaration order == vtable slot order.
+
+R6. NEVER INVENT. Every member offset, signature and body must trace to
+    decoded instructions. Imports you cannot name stay unnamed and are cited
+    by stub address, e.g. "imported allocator (PLT 0x3B7240)". A fabricated
+    member or a guessed symbol is worse than a gap.
+
+R7. ANALYSIS GOES IN analysis/, CODE GOES IN reconstructed/. Part files stay
+    short (<= 80 lines) and point at the code they produced, with the
+    disassembly addresses that justify each body.
+
+=====================================================================
+RESUME PROCEDURE
+=====================================================================
+
+1. `tail -n 30 RECON_PROGRESS.md` and `ls -t analysis | head -5`. The highest
+   PART_ number in analysis/ is the last finished unit; the next Part is that
+   number plus one. Read the last PART_*.md for its NEXT line and
+   analysis/NEXT_STEPS.md for open blockers.
+2. Find the next target that can become CODE, not another census. Prefer:
+   - a class whose vtable slots are known and whose bodies are decodable;
+   - a function with a decoded extent and a known caller;
+   - an existing reconstructed file that is a stub and can be completed.
+3. Decode with real evidence:
+   - `python3 analysis/dumpfunc.py 0xADDR` to read a body.
+   - analysis/all_names.txt, analysis/binder_ctor_census.txt,
+     analysis/vtable_census.json, analysis/VTABLE_WALK_FULL.tsv for anchors.
+   - vtable slot pointers live in .data.rel.ro and are RELATIVE relocation
+     addends; read addends, not file bytes, when the file content is zero.
+   - Trust order when the image disagrees with itself: code > .got > .eh_frame.
+     An FDE start is not a proof of a callable entry (FDEs here are merged
+     ranges covering several functions); a monotonic slot run is not proof of
+     a non-vtable (Part 6535).
+4. If `import capstone` or `import elftools` fails in a fresh sandbox, run
+   `pip install capstone pyelftools` first.
+5. Write the code (R1-R7), keep `// Original: libBlockMan.so!0x... (N bytes)`
+   anchors on every function, and run `python3 analysis/anchor_check.py`
+   (must print `bad 0`).
+6. Write analysis/PART_<n>_<slug>.md (short, with BINARY WINS and the R3
+   numbers), append one line to RECON_PROGRESS.md, commit and push to main.
+
+Do not stop after a plan. Do not ask for permission to continue. Continue
+working until this run is genuinely blocked, then leave a precise note in
+RECON_PROGRESS.md for the next continuation.
