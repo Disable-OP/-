@@ -1,0 +1,118 @@
+name: Watchdog sentinel
+
+# Independent safety net for the keep-working watchdogs.
+#
+# The watchdogs chain themselves (each run dispatches the next), so normally
+# this workflow does nothing at all.  It exists for the case where the chain
+# breaks: a failed dispatch, a run cancelled by a push, or the chain job dying
+# with the poll job.  When that happens the only recovery used to be the
+# schedule, and GitHub throttles schedules on this repository hard (the old
+# */5 ping fired twice in 24 hours).  A separate workflow file gets its own
+# schedule slot, so if either schedule survives, the sentinel revives the
+# watchdogs.
+#
+# It never prompts a conversation itself and never needs OPENHANDS_API_KEY: it
+# only re-enables and re-dispatches the watchdogs, which then do the prompting.
+#
+# Healthy means: the workflow has a run in_progress/queued/waiting, OR its most
+# recent run finished less than STALE_SECONDS ago (the chain takes ~12.5
+# minutes per cycle, so 15 minutes is comfortably inside one cycle).
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: watchdog-sentinel
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  sentinel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Revive stale watchdogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          STALE_SECONDS: "900"
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, sys, urllib.error, urllib.request
+
+          TOKEN = os.environ["GH_TOKEN"]
+          REPO = os.environ["REPO"]
+          REF = os.environ["REF"]
+          STALE = int(os.environ["STALE_SECONDS"])
+          API = "https://api.github.com"
+          LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
+
+          def call(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(
+                  API + path,
+                  method=method,
+                  data=data,
+                  headers={
+                      "Authorization": "Bearer " + TOKEN,
+                      "Accept": "application/vnd.github+json",
+                      "Content-Type": "application/json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=25) as resp:
+                  raw = resp.read()
+                  return resp.status, (json.loads(raw) if raw.strip() else {})
+
+          def age_seconds(ts):
+              when = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(
+                  tzinfo=datetime.timezone.utc
+              )
+              return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
+
+          summary = []
+          for wf in ("keep-working-ai-gd.yml", "keep-working.yml", "keep-alive-ping.yml"):
+              try:
+                  call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
+                  summary.append("%s: enabled" % wf)
+              except urllib.error.HTTPError as exc:
+                  summary.append("%s: enable HTTP %s" % (wf, exc.code))
+
+          for wf in ("keep-working-ai-gd.yml", "keep-working.yml"):
+              try:
+                  _, runs = call("/repos/%s/actions/workflows/%s/runs?per_page=5" % (REPO, wf))
+              except urllib.error.HTTPError as exc:
+                  summary.append("%s: runs HTTP %s" % (wf, exc.code))
+                  continue
+              items = runs.get("workflow_runs") or []
+              if any(r.get("status") in LIVE for r in items):
+                  summary.append("%s: live, nothing to do" % wf)
+                  continue
+              if items:
+                  age = age_seconds(items[0]["updated_at"])
+                  if age < STALE:
+                      summary.append("%s: last run %.0fs ago, waiting for the chain" % (wf, age))
+                      continue
+              try:
+                  call(
+                      "/repos/%s/actions/workflows/%s/dispatches" % (REPO, wf),
+                      "POST",
+                      {"ref": REF},
+                  )
+                  summary.append("%s: DISPATCHED (was stale)" % wf)
+              except urllib.error.HTTPError as exc:
+                  summary.append("%s: dispatch HTTP %s" % (wf, exc.code))
+
+          text = "\n".join(summary)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("```\n" + text + "\n```\n")
+          PY
