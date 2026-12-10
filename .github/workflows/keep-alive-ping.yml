@@ -116,44 +116,53 @@ jobs:
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
           api="https://api.github.com/repos/${{ github.repository }}/actions/workflows"
+          now=$(date -u +%s)
+          # A run is only "active" if it is young enough to still make progress.
+          # Never trust the global ?status= count: a run GitHub lost during an
+          # outage stays `queued` with jobs=0 forever (seen 2026-12-07, id
+          # 47900283391, cancel/force-cancel both 409). It is far outside the
+          # 30 most recent runs, so stale_runs.py never saw it either, and the
+          # ping logged "1 active/queued run(s); no dispatch needed" every tick
+          # while the conversation had no poller at all.
           for wf in keep-working.yml keep-working-ai-gd.yml; do
-            # Cancel runs that an outage parked in the queue (or left hanging
-            # in progress). They still count as "active" below, so without
-            # this a single dead run suppresses every replacement dispatch and
-            # the conversation stays dead. stale_runs.py holds the thresholds.
-            stale=$(curl -sS --max-time 20 \
-                      -H "Authorization: Bearer $GH_TOKEN" \
-                      -H "Accept: application/vnd.github+json" \
-                      "$api/$wf/runs?per_page=30" \
-                    | python3 stale_runs.py 2>/dev/null || true)
-            for rid in $stale; do
-              echo "$wf: cancelling stale run $rid"
-              for action in cancel force-cancel; do
-                curl -sS --max-time 20 -o /dev/null -w "  $action: HTTP %{http_code}\n" \
-                  -X POST -H "Authorization: Bearer $GH_TOKEN" \
-                  -H "Accept: application/vnd.github+json" \
-                  "https://api.github.com/repos/${{ github.repository }}/actions/runs/$rid/$action" || true
-              done
-            done
             active=0
-            for st in in_progress queued; do
-              n=$(curl -sS --max-time 20 \
-                    -H "Authorization: Bearer $GH_TOKEN" \
-                    -H "Accept: application/vnd.github+json" \
-                    "$api/$wf/runs?status=$st&per_page=1" \
-                  | python3 -c 'import sys,json; print(json.load(sys.stdin).get("total_count",0))' 2>/dev/null || echo 0)
-              active=$((active + n))
+            for st in queued in_progress; do
+              if [ "$st" = "queued" ]; then lim=1500; else lim=1800; fi
+              json=$(curl -sS --max-time 20 \
+                       -H "Authorization: Bearer $GH_TOKEN" \
+                       -H "Accept: application/vnd.github+json" \
+                       "$api/$wf/runs?status=$st&per_page=100") || continue
+              runs=$(printf '%s' "$json" | python3 -c '
+          import datetime, json, sys
+          for r in json.load(sys.stdin).get("workflow_runs", []):
+              t = datetime.datetime.fromisoformat(
+                  r["created_at"].replace("Z", "+00:00")).timestamp()
+              print(r["id"], int(t))
+          ' 2>/dev/null) || runs=""
+              while read -r rid created; do
+                [ -z "$rid" ] && continue
+                age=$((now - created))
+                if [ "$age" -gt "$lim" ]; then
+                  echo "$wf: stale $st run $rid (age ${age}s) -> cancelling"
+                  for action in cancel force-cancel; do
+                    curl -sS --max-time 20 -o /dev/null -w "  $action: HTTP %{http_code}\n" \
+                      -X POST -H "Authorization: Bearer $GH_TOKEN" \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/${{ github.repository }}/actions/runs/$rid/$action" || true
+                  done
+                else
+                  echo "$wf: fresh $st run $rid (age ${age}s)"
+                  active=$((active + 1))
+                fi
+              done <<< "$runs"
             done
-            # A run cancelled a moment ago still reports as queued for a few
-            # seconds; do not let it suppress the replacement.
-            active=$((active - $(echo $stale | wc -w)))
             if [ "$active" -gt 0 ]; then
-              echo "$wf: $active active/queued run(s); no dispatch needed"
+              echo "$wf: $active fresh run(s); no dispatch needed"
               continue
             fi
-            echo "$wf: no active run; dispatching a fresh one"
+            echo "$wf: no fresh run; dispatching a replacement"
             code=000
-            for attempt in 1 2 3; do
+            for attempt in 1 2 3 4 5 6; do
               code=$(curl -sS --max-time 20 -o /tmp/ping-dispatch.out -w '%{http_code}' -X POST \
                 -H "Authorization: Bearer $GH_TOKEN" \
                 -H "Accept: application/vnd.github+json" \
@@ -161,7 +170,7 @@ jobs:
                 "$api/$wf/dispatches" -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
               echo "$wf dispatch attempt $attempt: HTTP $code"
               [ "$code" = "204" ] && break
-              sleep 5
+              sleep 15
             done
             if [ "$code" != "204" ]; then
               cat /tmp/ping-dispatch.out 2>/dev/null || true
