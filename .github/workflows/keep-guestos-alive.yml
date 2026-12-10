@@ -1,0 +1,129 @@
+name: Keep GuestOS sandbox alive (5-minute ping)
+
+# Safety net for keep-working-guestos.yml, modelled on keep-alive-ping.yml.
+#
+# The user explicitly authorized this watchdog on 2026-12-10. It keeps the
+# GuestOS sandbox from being reaped between polls and restarts the poller if
+# the chain breaks. It never prompts the agent itself.
+#
+# Required repository secret:
+#   OPENHANDS_API_KEY   OpenHands Cloud API key
+#
+# Kill switch:
+#   Repository variable GUESTOS_AUTOMATION=on.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  repository_dispatch:
+    types: [ keep-guestos-alive ]
+  workflow_dispatch:
+
+concurrency:
+  group: keep-guestos-alive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check the kill switch
+        id: gate
+        env:
+          GUESTOS_AUTOMATION: ${{ vars.GUESTOS_AUTOMATION }}
+        run: |
+          if [ "$GUESTOS_AUTOMATION" != "on" ]; then
+            echo "GUESTOS_AUTOMATION is not 'on'; GuestOS automation is disabled." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "on=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the watchdog
+        if: steps.gate.outputs.on == 'true'
+        uses: actions/checkout@v4
+
+      - name: Re-enable the GuestOS poller
+        if: steps.gate.outputs.on == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-working-guestos.yml/enable") || code=000
+          echo "keep-working-guestos.yml enable: HTTP $code"
+
+      - name: Force one keepalive touch
+        if: steps.gate.outputs.on == 'true'
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.GUESTOS_CONVERSATION_ID || '442fc0a18bd44a04b6cb772e8f5dd88d' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; the GuestOS sandbox will be reaped."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --touch-only \
+            --auth-backoff 0 \
+            --no-discover \
+            --conversation-id "$OH_CONVERSATION_ID"
+
+      - name: Ensure the GuestOS poller is running
+        if: steps.gate.outputs.on == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          api="https://api.github.com/repos/${{ github.repository }}/actions/workflows"
+          wf=keep-working-guestos.yml
+          stale=$(curl -sS --max-time 20 \
+                    -H "Authorization: Bearer $GH_TOKEN" \
+                    -H "Accept: application/vnd.github+json" \
+                    "$api/$wf/runs?per_page=30" \
+                  | python3 stale_runs.py 2>/dev/null || true)
+          for rid in $stale; do
+            echo "$wf: cancelling stale run $rid"
+            for action in cancel force-cancel; do
+              curl -sS --max-time 20 -o /dev/null -w "  $action: HTTP %{http_code}\n" \
+                -X POST -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${{ github.repository }}/actions/runs/$rid/$action" || true
+            done
+          done
+          active=0
+          for st in in_progress queued; do
+            n=$(curl -sS --max-time 20 \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H "Accept: application/vnd.github+json" \
+                  "$api/$wf/runs?status=$st&per_page=1" \
+                | python3 -c 'import sys,json; print(json.load(sys.stdin).get("total_count",0))' 2>/dev/null || echo 0)
+            active=$((active + n))
+          done
+          active=$((active - $(echo "$stale" | wc -w)))
+          if [ "$active" -gt 0 ]; then
+            echo "$wf: $active active/queued run(s); no dispatch needed"
+            exit 0
+          fi
+          echo "$wf: no active run; dispatching a fresh one"
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping-dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "$api/$wf/dispatches" -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "$wf dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/ping-dispatch.out 2>/dev/null || true
+            echo "::warning::could not dispatch $wf (HTTP $code)"
+          fi

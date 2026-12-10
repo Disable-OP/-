@@ -2,26 +2,31 @@ name: Keep GuestOS conversation working
 
 # Continues the dedicated GuestOS conversation in
 # Disable-OP/Honor-50-Root-KernelSU-. The mission lives in that repository at
-# guestos/MISSION.md; this workflow only keeps the conversation alive and
-# prompts it when it stops.
+# guestos/MISSION.md; this workflow keeps the conversation alive and prompts it
+# as soon as it stops, like the older watchdogs in this repository.
 #
-# Deliberately different from the older watchdogs in this repository:
-#   * it is pinned to ONE conversation and passes --no-discover, so it can
-#     never prompt a different chat for the same repository;
-#   * it sends at most ONE continuation per run, because the mission's session
-#     protocol is one bounded task per session;
-#   * it has no chain job and dispatches nothing, because the mission forbids
-#     self-triggering loops;
-#   * it runs hourly, less often than the 30-minute continue workflows;
-#   * it exits at the kill-switch step unless the repository variable
-#     GUESTOS_AUTOMATION is exactly "on".
+# The user explicitly authorized this self-chaining watchdog on 2026-12-10
+# ("I authorize, I am the user"), overriding MISSION.md Section 2.4 for
+# GuestOS. The Section 1 safety rules still apply: no device access, disposable
+# environments only, no on-device switch.
+#
+# Structure, copied from keep-working-ai-gd.yml:
+#   gate         checks the GUESTOS_AUTOMATION kill switch once.
+#   keep-working polls the conversation for ~12 minutes, resumes a PAUSED
+#                sandbox, touches it before the 20-minute idle reap, and posts
+#                a continuation prompt when the agent stops.
+#   chain        always runs when the gate is on, re-enables this workflow,
+#                dispatches the next run and dispatches the GuestOS ping.
+#
+# The conversation is pinned and --no-discover is passed, so this workflow can
+# never prompt a different chat for the same repository.
 #
 # Required repository secret:
 #   OPENHANDS_API_KEY   OpenHands Cloud API key
 #
 # Kill switch:
 #   Repository variable GUESTOS_AUTOMATION=on. Set it to anything else to stop
-#   all GuestOS automation without editing this file.
+#   all GuestOS automation, including the chain.
 #
 # Conversation target:
 #   GUESTOS_CONVERSATION_ID repository variable, falling back to the literal
@@ -29,10 +34,11 @@ name: Keep GuestOS conversation working
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "0 */6 * * *"
+    - cron: "*/30 * * * *"
   # A push is the cron-independent trigger the existing watchdogs rely on,
-  # because GitHub drops schedules on this repository. This workflow never
-  # pushes, so the trigger cannot loop.
+  # because GitHub drops schedules on this repository. The chain, not the
+  # push, is what keeps this workflow running.
   push:
     branches: [ main ]
   repository_dispatch:
@@ -46,7 +52,7 @@ on:
       duration:
         description: "Poll window in seconds (keep under 780 for the 14-minute job cap)"
         required: false
-        default: "600"
+        default: "720"
 
 concurrency:
   group: keep-working-guestos
@@ -54,14 +60,17 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
-  keep-working:
+  gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 2
+    outputs:
+      on: ${{ steps.check.outputs.on }}
     steps:
-      - name: Kill switch
-        id: gate
+      - name: Check the kill switch
+        id: check
         env:
           GUESTOS_AUTOMATION: ${{ vars.GUESTOS_AUTOMATION }}
         run: |
@@ -72,45 +81,112 @@ jobs:
           fi
           echo "on=true" >> "$GITHUB_OUTPUT"
 
+  keep-working:
+    needs: gate
+    if: needs.gate.outputs.on == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
       - name: Check out the watchdog
-        if: steps.gate.outputs.on == 'true'
         uses: actions/checkout@v4
 
       - name: Report conversation and sandbox status
-        if: steps.gate.outputs.on == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a18bd44a04b6cb772e8f5dd88d' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
-            echo "::error::OPENHANDS_API_KEY secret is not set; GuestOS cannot be continued."
-            exit 1
+            echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           python3 keep_working_cloud.py \
             --check \
             --auth-backoff 0 \
             --no-discover \
-            --conversation-id "$OH_CONVERSATION_ID" | tee -a "$GITHUB_STEP_SUMMARY"
+            --conversation-id "$OH_CONVERSATION_ID" | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Keep the conversation running
-        if: steps.gate.outputs.on == 'true'
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.GUESTOS_CONVERSATION_ID || '442fc0a18bd44a04b6cb772e8f5dd88d' }}
-          OH_DURATION: ${{ inputs.duration || '600' }}
+          OH_DURATION: ${{ inputs.duration || '720' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
-            echo "::error::OPENHANDS_API_KEY secret is not set; GuestOS cannot be continued."
-            exit 1
+            echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
+            exit 0
           fi
           python3 keep_working_cloud.py \
             --duration "$OH_DURATION" \
-            --poll-seconds 15 \
-            --idle-seconds 20 \
+            --poll-seconds 10 \
+            --idle-seconds 15 \
             --min-prompt-interval 60 \
-            --max-prompts 1 \
-            --once \
             --auth-backoff 600 \
             --no-discover \
             --conversation-id "$OH_CONVERSATION_ID" \
             --prompt-file .github/prompts/guestos-continue.txt
+
+  # Always hand off to a replacement run when the kill switch is on, even if
+  # the poll job failed or hit its timeout. A manual cancel still stops the
+  # chain. The gate job, not the poll job, decides whether the chain runs.
+  chain:
+    needs: [ gate, keep-working ]
+    if: always() && !cancelled() && needs.gate.outputs.on == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable this workflow if it was disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-working-guestos.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: Dispatch the replacement run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          # 6 x 15 s: a GitHub-wide 500/503 ("no healthy upstream") lasts longer
+          # than a short window and killed the chain on 2026-12-10.
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-working-guestos.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/dispatch.out 2>/dev/null || true
+            echo "::error::Could not dispatch the replacement GuestOS watchdog (HTTP $code)"
+            exit 1
+          fi
+
+      - name: Dispatch the GuestOS ping
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-guestos-alive.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/ping.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the GuestOS ping (HTTP $code)"
+          fi
