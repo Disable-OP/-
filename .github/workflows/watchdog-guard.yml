@@ -17,11 +17,10 @@ name: Watchdog guard (event-driven revive)
 # nothing.  If the chain broke, it re-enables and re-dispatches the watchdog.
 #
 # TIMING IS LOAD-BEARING.  A chain period is ~12.5 minutes (720 s poll + job
-# overhead).  The wait must be SHORTER than that, or the next workflow_run
-# event cancels this run (cancel-in-progress) before it ever checks; and the
-# staleness threshold must be SHORTER than the wait, or a dead chain still
-# looks fresh when the check finally runs.  Hence wait 660 s < period 750 s and
-# stale 600 s < wait 660 s.
+# overhead), so the wait is 660 s: long enough that a healthy chain has already
+# started its next run, short enough that the guard finishes inside one period.
+# The staleness threshold (600 s) must be shorter than the wait, or a dead
+# chain still looks fresh when the check finally runs.
 #
 # It needs no secret and never prompts a conversation itself.
 
@@ -32,8 +31,12 @@ on:
   workflow_dispatch:
 
 concurrency:
+  # NOT cancel-in-progress: a cancelled guard never reaches its check, and a
+  # burst of quick keep-working completions would cancel every guard before it
+  # looked.  With cancel-in-progress false GitHub keeps one guard running plus
+  # one pending, which bounds the queue and lets every started guard finish.
   group: watchdog-guard
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
