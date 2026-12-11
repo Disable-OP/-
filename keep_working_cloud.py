@@ -53,6 +53,7 @@ Never commit the key.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import signal
@@ -146,6 +147,13 @@ class CloudApi:
             except ValueError:
                 detail = body.decode("utf-8", "replace")
             return exc.code, detail
+        except (TimeoutError, urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            # Transport failures must not kill the process.  A read timeout on
+            # send-message used to escape here and exit 1, which ended the
+            # 12-minute keep-alive cycle: the remaining touches were never sent
+            # and the sandbox could be reaped.  Status 0 means "no response" and
+            # every caller already treats a non-2xx code as retry-next-poll.
+            return 0, {"error": f"{type(exc).__name__}: {exc}"}
 
     def conversation(self, conversation_id: str) -> dict[str, Any] | None:
         status, body = self.request(
@@ -715,7 +723,11 @@ def main() -> int:
             last_prompt_at = now
             prompts_sent += 1
         else:
-            code, body = api.send_continuation(str(target), load_prompt())
+            try:
+                code, body = api.send_continuation(str(target), load_prompt())
+            except Exception as exc:
+                # Belt and braces: one failed POST must never end the cycle.
+                code, body = 0, {"error": f"{type(exc).__name__}: {exc}"}
             if code in (200, 201, 204):
                 prompts_sent += 1
                 last_prompt_at = now
