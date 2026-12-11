@@ -208,3 +208,28 @@ jobs:
             cat /tmp/ping.out 2>/dev/null || true
             echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
           fi
+
+      # The private Client-10082-Reconstructio repository cannot run its own
+      # ping while its Actions quota is exhausted. Dispatch the public
+      # replacement so the client sandbox is still touched between schedules.
+      - name: Dispatch the Client 10082 ping
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/client-ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-client-10082-alive.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "client ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/client-ping.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the Client 10082 ping workflow (HTTP $code)"
+          fi

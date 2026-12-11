@@ -1,0 +1,44 @@
+name: Keep Client 10082 sandbox alive (5-minute ping)
+
+# The private Client-10082-Reconstructio repository cannot run its own
+# keep-alive workflow while its Actions minute quota is exhausted: every job
+# fails before a runner is assigned, with no steps. This workflow is the public,
+# unmetered replacement. It only touches the sandbox; continue prompts remain
+# in keep-working.yml, which already targets the same repository.
+#
+# It is stateless and does not chain, so it cannot queue behind a long poll.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: keep-client-10082-alive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check out the watchdog
+        uses: actions/checkout@v4
+
+      - name: Touch the Client 10082 sandbox
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --touch-only \
+            --prefer-newest \
+            --discover-wait 120 \
+            --repo "Disable-OP/Client-10082-Reconstructio"
