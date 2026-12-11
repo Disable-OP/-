@@ -47,7 +47,7 @@ name: Keep OpenHands conversation working
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
 # Conversation target:
-#   Pinned to CLIENT_10082_CONVERSATION_ID, default
+#   Pinned to CLIENT_10082_RECONSTRUCTION_ID, default
 #   859c4dbe3c074c438c84d22ab519cf9c. Two live conversations exist for this
 #   repository; discovery picked the older one and prompted the wrong chat.
 #   Discovery remains a fallback only when the pinned conversation is gone,
@@ -89,7 +89,7 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           # Pinned target; discovery is only the fallback if this chat is gone.
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -108,7 +108,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
