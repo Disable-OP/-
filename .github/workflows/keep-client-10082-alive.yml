@@ -7,6 +7,8 @@ name: Keep Client 10082 sandbox alive (5-minute ping)
 # in keep-working.yml, which already targets the same repository.
 #
 # It is stateless and does not chain, so it cannot queue behind a long poll.
+# The target is pinned to the newer reconstruction conversation; discovery is
+# only a fallback when that conversation is gone.
 
 on:
   schedule:
@@ -31,7 +33,7 @@ jobs:
       - name: Touch the Client 10082 sandbox
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID }}
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."
@@ -39,6 +41,5 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --touch-only \
-            --prefer-newest \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio"

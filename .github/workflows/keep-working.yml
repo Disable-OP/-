@@ -47,20 +47,12 @@ name: Keep OpenHands conversation working
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
 # Conversation target:
-#   There is NO pinned conversation id any more.  A new chat creates a new
-#   conversation, so a pinned id goes stale the moment the user starts one and
-#   the watchdog keeps prompting a chat nobody is reading.  Every run now
-#   discovers the newest live (RUNNING, else PAUSED) top-level conversation for
-#   Disable-OP/Client-10082-Reconstructio, preferring the newest *created* one
-#   so an old chat kept alive by its own watchdog cannot win.
-#
-#   A brand-new chat can appear in search before selected_repository is filled
-#   in, so discovery retries for up to --discover-wait seconds (120 here)
-#   instead of exiting on the first empty result.  A stale id therefore cannot
-#   strand the new chat, and no id needs editing when a chat is started.
-#   OH_CONVERSATION_ID (from the optional CLIENT_10082_CONVERSATION_ID repo
-#   variable) is only a fallback target for when discovery finds nothing; it is
-#   never preferred over a live chat.
+#   Pinned to CLIENT_10082_CONVERSATION_ID, default
+#   859c4dbe3c074c438c84d22ab519cf9c. Two live conversations exist for this
+#   repository; discovery picked the older one and prompted the wrong chat.
+#   Discovery remains a fallback only when the pinned conversation is gone,
+#   with --discover-wait seconds to cover a new chat whose repository metadata
+#   has not populated yet.
 #
 # Continuation prompt:
 #   Versioned in .github/prompts/client-10082-continue.txt and passed with
@@ -96,9 +88,8 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          # Optional one-off pin. Discovery wins whenever it finds a live chat, so this
-          # cannot go stale on a new chat; it only serves as a fallback target.
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID }}
+          # Pinned target; discovery is only the fallback if this chat is gone.
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -107,7 +98,6 @@ jobs:
           python3 keep_working_cloud.py \
             --check \
             --auth-backoff 0 \
-            --prefer-newest \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio" \
             --prompt-file .github/prompts/client-10082-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
@@ -118,7 +108,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID }}
+          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_CONVERSATION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
@@ -130,7 +120,6 @@ jobs:
             --idle-seconds 15 \
             --min-prompt-interval 60 \
             --auth-backoff 600 \
-            --prefer-newest \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio" \
             --prompt-file .github/prompts/client-10082-continue.txt
