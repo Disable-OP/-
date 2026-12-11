@@ -250,19 +250,33 @@ def workspace_path(conversation: dict[str, Any], override: str | None) -> str:
     return "/workspace"
 
 
+def normalize_id(value: str | None) -> str:
+    """Compare ids with or without the UUID dashes."""
+    return (value or "").replace("-", "").strip().lower()
+
+
 def discover_conversation(
-    api: CloudApi, repo: str | None, exclude: str | None
+    api: CloudApi,
+    repo: str | None,
+    exclude: str | None,
+    avoid: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
-    """Newest live conversation for the repository, preferring a running one."""
+    """Newest live conversation for the repository, preferring a running one.
+
+    `avoid` keeps a watchdog off another pinned chat: two conversations can share
+    one repository, and switching to the wrong one prompts the wrong agent.
+    """
     try:
         items = api.search_conversations()
     except Exception as exc:
         log(f"conversation discovery failed: {exc}")
         return None
+    excluded = {normalize_id(exclude)} | {normalize_id(item) for item in avoid}
+    excluded.discard("")
     candidates = [
         item
         for item in items
-        if item.get("id") != exclude
+        if normalize_id(item.get("id")) not in excluded
         and item.get("sandbox_status") in LIVE_STATUSES + ("PAUSED",)
         and not item.get("parent_conversation_id")
         and (not repo or item.get("selected_repository") == repo)
@@ -281,7 +295,11 @@ def discover_conversation(
 
 
 def discover_with_wait(
-    api: CloudApi, repo: str | None, exclude: str | None, wait: float
+    api: CloudApi,
+    repo: str | None,
+    exclude: str | None,
+    wait: float,
+    avoid: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any] | None:
     """Discovery retried for `wait` seconds.
 
@@ -291,7 +309,7 @@ def discover_with_wait(
     """
     deadline = time.monotonic() + max(0.0, wait)
     while True:
-        found = discover_conversation(api, repo, exclude)
+        found = discover_conversation(api, repo, exclude, avoid)
         if found or time.monotonic() >= deadline:
             return found
         log(f"no live conversation for {repo} yet; retrying in 15s")
@@ -329,6 +347,14 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.0,
         help="Retry conversation discovery for this many seconds before giving up (default: 0)",
+    )
+    parser.add_argument(
+        "--avoid-conversation-id",
+        action="append",
+        metavar="ID",
+        default=None,
+        help="Never switch to this conversation during discovery; repeatable or "
+        "comma-separated (or set OH_AVOID_CONVERSATION_IDS)",
     )
     parser.add_argument(
         "--prefer-newest",
@@ -418,7 +444,14 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Send at most one continuation prompt, then exit",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    raw: list[str] = []
+    for item in args.avoid_conversation_id or []:
+        raw.extend(str(item).split(","))
+    if not raw:
+        raw.extend(os.environ.get("OH_AVOID_CONVERSATION_IDS", "").split(","))
+    args.avoid_conversation_id = [chunk.strip() for chunk in raw if chunk.strip()]
+    return args
 
 
 def resolve_api_key(args: argparse.Namespace) -> str:
@@ -473,7 +506,9 @@ def main() -> int:
 
     target = args.conversation_id
     if args.repo and (args.prefer_newest or not target):
-        found = discover_with_wait(api, args.repo, None, args.discover_wait)
+        found = discover_with_wait(
+            api, args.repo, None, args.discover_wait, args.avoid_conversation_id
+        )
         if found:
             log(
                 f"prefer-newest: using {found.get('id')} "
@@ -509,7 +544,9 @@ def main() -> int:
     if args.check:
         conversation = api.conversation(target) if target else None
         if conversation is None:
-            found = discover_conversation(api, args.repo, target)
+            found = discover_conversation(
+                api, args.repo, target, args.avoid_conversation_id
+            )
             # Search results omit conversation_url/session_api_key; refetch.
             conversation = api.conversation(str(found.get("id"))) if found else None
         if conversation is None:
@@ -591,7 +628,9 @@ def main() -> int:
 
         if conversation is None:
             replacement = (
-                discover_conversation(api, args.repo, target)
+                discover_conversation(
+                    api, args.repo, target, args.avoid_conversation_id
+                )
                 if args.discover
                 else None
             )
@@ -611,7 +650,9 @@ def main() -> int:
 
         if sandbox_status == "MISSING":
             replacement = (
-                discover_conversation(api, args.repo, target)
+                discover_conversation(
+                    api, args.repo, target, args.avoid_conversation_id
+                )
                 if args.discover
                 else None
             )

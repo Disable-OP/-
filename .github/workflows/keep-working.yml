@@ -90,6 +90,9 @@ jobs:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           # Pinned target; discovery is only the fallback if this chat is gone.
           OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          # Mirror of the AI-GD fence: discovery must not switch onto
+          # 4253bdcc-e760-4e77-a808-3c8a40c8d7b8 (same repository).
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -109,6 +112,9 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          # Mirror of the AI-GD fence: discovery must not switch onto
+          # 4253bdcc-e760-4e77-a808-3c8a40c8d7b8 (same repository).
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."

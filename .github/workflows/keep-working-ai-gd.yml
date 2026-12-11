@@ -67,6 +67,12 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   variable (Settings -> Variables -> Actions); no file edit is needed.  A
 #   one-off run can also be started from the Actions UI with a `conversation_id`
 #   input, which overrides the variable for that run only.
+#
+#   Discovery is also fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
+#   conversation id, and keep_working_cloud.py skips it when looking for a
+#   replacement, so a dead AI-GD sandbox can never turn this watchdog into a
+#   second prompt loop on the other chat.  The reverse fence is in
+#   keep-working.yml.
 
 on:
   schedule:
@@ -107,6 +113,10 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          # Never let discovery switch onto the Client 10082 chat: both
+          # conversations share this repository, so a bare "newest live chat"
+          # lookup can land on the wrong agent and prompt it instead.
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_DURATION: ${{ inputs.duration || '720' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
@@ -127,6 +137,10 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          # Never let discovery switch onto the Client 10082 chat: both
+          # conversations share this repository, so a bare "newest live chat"
+          # lookup can land on the wrong agent and prompt it instead.
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_DURATION: ${{ inputs.duration || '720' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
