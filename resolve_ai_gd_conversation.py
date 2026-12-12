@@ -14,7 +14,12 @@ Rules, in order:
      This is the chat the user is actually in, so a new chat is followed
      automatically and no stale chat can keep the watchdog.
   3. --pin-first restores the old preference: keep the pin while it is live and
-     only hand off when it is dead.
+     only hand off when it is dead.  This is still too eager for a pinned chat
+     whose sandbox is merely PAUSED: another live chat for the same repository
+     wins and the watchdog silently continues the wrong conversation.
+  3b. --always-pinned keeps the pin whenever the conversation still EXISTS,
+     whatever its sandbox status (PAUSED is resumable), and only hands off when
+     the pinned id is gone entirely.
   4. With no live chat at all, --pinned is kept (keep_working_cloud.py knows how
      to resume a paused sandbox).  Without a pin, the newest conversation for
      the repository is used so a paused chat is resumed instead of nothing.
@@ -117,6 +122,9 @@ def main():
     ap.add_argument("--force", action="store_true", help="use --pinned unconditionally")
     ap.add_argument("--pin-first", action="store_true",
                     help="keep the pin while it is live (old behaviour)")
+    ap.add_argument("--always-pinned", action="store_true",
+                    help="keep the pin whenever it exists, even when PAUSED; "
+                         "hand off only when the conversation is gone")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -131,7 +139,19 @@ def main():
         reason = "explicit pin (dispatch input)"
     else:
         cands = repo_conversations(args.api_base, key, args.repo, avoid)
-        if args.pin_first and pinned:
+        if args.always_pinned and pinned:
+            conv = get_conv(args.api_base, key, pinned)
+            if conv is not None:
+                reason = ("always-pinned: pinned exists (sandbox=%s, exec=%s)"
+                          % (conv.get("sandbox_status"), conv.get("execution_status")))
+            else:
+                found = first_live(args.api_base, key, cands)
+                if found and norm(found.get("id")) != norm(pinned):
+                    choice = dash(found.get("id"))
+                    reason = "always-pinned: pinned is gone; newest live chat"
+                else:
+                    reason = "always-pinned: pinned is gone and no live chat; keeping the pin"
+        elif args.pin_first and pinned:
             conv = get_conv(args.api_base, key, pinned)
             if is_live(conv):
                 reason = f"pin-first: pinned is live (sandbox={conv.get('sandbox_status')})"
