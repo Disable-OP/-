@@ -46,34 +46,23 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (PINNED):
-#   The repository variable AI_GD_CONVERSATION_ID, defaulting to the AI-GD
-#   conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8.  This workflow ALWAYS
-#   continues that conversation.
+# Conversation target (NEWEST LIVE WINS):
+#   resolve_ai_gd_conversation.py picks, in order:
+#     1. an explicit `conversation_id` dispatch input (--force);
+#     2. the newest conversation for Disable-OP/AI-GD-2.011-Reconstruction
+#        whose sandbox is RUNNING/STARTING/RESUMING or whose execution is
+#        running - i.e. the chat that is actually in use;
+#     3. the AI_GD_CONVERSATION_ID variable (default
+#        4253bdcc-e760-4e77-a808-3c8a40c8d7b8) when nothing is live, so a
+#        paused chat is resumed instead of the watchdog going idle.
 #
-#   --prefer-newest is deliberately NOT passed any more.  It used to make the
-#   newest live chat for the repo win at every run start, which meant that
-#   starting a new chat silently moved the watchdog off this conversation and
-#   this one stopped being prompted.  The pinned id now wins unconditionally.
+#   Newest-live-first is what makes a freshly started chat continue
+#   automatically.  The old rule kept the pin while it was alive, which left
+#   the previous sandbox being prompted for minutes after the user had moved
+#   on.  Pass --pin-first to the resolver to restore that behaviour, or set
+#   OH_FORCE_PIN (a dispatch input does this) to pin unconditionally.
 #
-#   --discover stays ON as a last-resort recovery only: if the pinned
-#   conversation is genuinely gone (MISSING sandbox that cannot be resumed),
-#   the script falls back to the newest live AI-GD chat instead of exiting.
-#   Pass --no-discover in both steps below to make the pin strict (the run
-#   then exits 2 and the chain retries the same conversation ~12 minutes
-#   later).
-#
-#   The pin is a PREFERENCE since 2026-12-05: the `Resolve the conversation
-#   to continue` step keeps it while its sandbox is RUNNING, and hands off
-#   to the newest live AI-GD chat when the pin is paused/archived/missing.
-#   That is what makes a freshly started chat continue automatically.
-#
-#   To force a different chat, change the AI_GD_CONVERSATION_ID repository
-#   variable (Settings -> Variables -> Actions); no file edit is needed.  A
-#   one-off run can also be started from the Actions UI with a `conversation_id`
-#   input, which overrides the variable for that run only.
-#
-#   Discovery is also fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
+#   Discovery is fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
 #   conversation id, and keep_working_cloud.py skips it when looking for a
 #   replacement, so a dead AI-GD sandbox can never turn this watchdog into a
 #   second prompt loop on the other chat.  The reverse fence is in
@@ -114,11 +103,9 @@ jobs:
       - name: Check out the watchdog
         uses: actions/checkout@v4
 
-      # The pin is a preference, not a lock: a new chat for this repository is
-      # picked up automatically.  resolve_ai_gd_conversation.py keeps the pinned
-      # conversation while it is live and hands off to the newest live chat for
-      # the repository only when the pin is dead (paused/archived/missing), so
-      # starting a fresh chat no longer strands the watchdog on an old one.
+      # Newest live chat wins (the pin is the fallback), so the watchdog follows
+      # whichever conversation for this repository is actually in use.  An
+      # explicit dispatch input pins that run via --force.
       - name: Resolve the conversation to continue
         id: resolve
         env:
