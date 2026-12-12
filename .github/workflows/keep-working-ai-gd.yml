@@ -52,13 +52,14 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (NEWEST WINS, the pin is the fallback):
-#   resolve_ai_gd_conversation.py --newest picks the newest conversation for
-#   this repository by created_at, whatever its sandbox status (MISSING
-#   excluded); the literal pin below is used only when the search returns
-#   nothing or already is the newest.  A chat the user opens after the pin was
-#   written is therefore continued on the next cycle.  Set the repository
-#   variable AI_GD_PIN_ALWAYS=1 to freeze the pin.
+# Conversation target (THE PIN ALWAYS WINS, s2669l):
+#   The watchdog continues 4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and nothing
+#   else.  The resolve step still runs the resolver for its status line, but a
+#   hard rewrite puts the pin back into GITHUB_ENV whenever the resolver picked
+#   anything else, unless a human dispatched an explicit conversation_id.
+#   Earlier revisions defaulted to --newest, so any chat opened for this
+#   repository silently took the watchdog over.  Newest-wins is now opt-in via
+#   the repository variable AI_GD_FOLLOW_NEWEST=1.
 #   The older modes are still available:
 #     1. an explicit `conversation_id` dispatch input (--force);
 #     1b. the pinned conversation whenever it still EXISTS (--always-pinned,
@@ -139,7 +140,11 @@ jobs:
           # continued on the next cycle instead of being ignored.  MISSING
           # conversations are never chosen.  Set the repository variable
           # AI_GD_PIN_ALWAYS=1 to freeze the pin instead.
-          OH_NEWEST: ${{ vars.AI_GD_PIN_ALWAYS == '1' && '0' || '1' }}
+          # NEWEST-WINS IS OPT-IN (s2669l).  It used to be the default, so any
+          # chat opened for this repository silently took the watchdog over.
+          # Set the repository variable AI_GD_FOLLOW_NEWEST=1 to get that
+          # behaviour back; the pin is authoritative otherwise.
+          OH_NEWEST: ${{ vars.AI_GD_FOLLOW_NEWEST == '1' && '1' || '0' }}
           # Legacy escape hatch: AI_GD_ALLOW_DISCOVERY=1 keeps newest-live-wins.
           OH_ALWAYS_PINNED: ${{ vars.AI_GD_ALLOW_DISCOVERY == '1' && '0' || '1' }}
         run: |
@@ -163,6 +168,19 @@ jobs:
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
             || echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
           resolved=$(grep -m1 '^OH_CONVERSATION_ID=' "$GITHUB_ENV" | cut -d= -f2-)
+          # HARD PIN (s2669l).  This watchdog exists to continue exactly ONE
+          # conversation.  The resolver may only pick something else when a
+          # human dispatched an explicit conversation_id (OH_FORCE_PIN), so any
+          # other answer - a newer chat for the same repository, a stale
+          # repository variable, a half-failed search - is rewritten back to the
+          # pin before the poll step can see it.
+          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ]; then
+            echo "::warning::resolver chose $resolved; overriding back to the pinned $OH_PINNED_CONVERSATION_ID"
+            grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
+            echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV.pin"
+            mv "$GITHUB_ENV.pin" "$GITHUB_ENV"
+            resolved="$OH_PINNED_CONVERSATION_ID"
+          fi
           if [ -n "$resolved" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ]; then
             echo "::warning::continuing $resolved, not the pinned $OH_PINNED_CONVERSATION_ID"
           fi
