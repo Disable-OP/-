@@ -54,7 +54,7 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #     2. the newest conversation for Disable-OP/AI-GD-2.011-Reconstruction
 #        whose sandbox is RUNNING/STARTING/RESUMING or whose execution is
 #        running - i.e. the chat that is actually in use;
-#     3. the AI_GD_CONVERSATION_ID variable (default
+#     3. the pinned literal (workflow env AI_GD_PINNED_CONVERSATION_ID,
 #        4253bdcc-e760-4e77-a808-3c8a40c8d7b8) when nothing is live, so a
 #        paused chat is resumed instead of the watchdog going idle.
 #
@@ -81,7 +81,7 @@ on:
   workflow_dispatch:
     inputs:
       conversation_id:
-        description: "Conversation to continue (blank = AI_GD_CONVERSATION_ID variable)"
+        description: "Conversation to continue (blank = the pinned conversation)"
         required: false
         default: ""
       duration:
@@ -92,6 +92,14 @@ on:
 concurrency:
   group: keep-working-ai-gd
   cancel-in-progress: false
+
+# The conversation this watchdog must always continue.  It is a literal on
+# purpose: the repository variable AI_GD_CONVERSATION_ID was pointed at another
+# chat at least once, and the watchdog then followed that chat instead of this
+# one.  Dispatch an explicit conversation_id to override a single run; edit this
+# literal to move the watchdog permanently.
+env:
+  AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
 
 permissions:
   contents: read
@@ -112,7 +120,7 @@ jobs:
         id: resolve
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
           # Pin-first: keep prompting the pinned conversation while it is alive
@@ -141,7 +149,7 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
           # Never let discovery switch onto the Client 10082 chat: both
           # conversations share this repository, so a bare "newest live chat"
           # lookup can land on the wrong agent and prompt it instead.
@@ -165,7 +173,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
           # Never let discovery switch onto the Client 10082 chat: both
           # conversations share this repository, so a bare "newest live chat"
           # lookup can land on the wrong agent and prompt it instead.
