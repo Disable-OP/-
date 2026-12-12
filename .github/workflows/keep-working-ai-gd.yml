@@ -46,9 +46,11 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (NEWEST LIVE WINS):
+# Conversation target (PINNED FIRST, newest live as the fallback):
 #   resolve_ai_gd_conversation.py picks, in order:
 #     1. an explicit `conversation_id` dispatch input (--force);
+#     1b. the pinned conversation while it is alive (--pin-first, the default;
+#         set the AI_GD_PIN_FIRST repository variable to 0 to disable);
 #     2. the newest conversation for Disable-OP/AI-GD-2.011-Reconstruction
 #        whose sandbox is RUNNING/STARTING/RESUMING or whose execution is
 #        running - i.e. the chat that is actually in use;
@@ -113,6 +115,10 @@ jobs:
           OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
+          # Pin-first: keep prompting the pinned conversation while it is alive
+          # and only hand off when it is genuinely dead.  Set the repository
+          # variable AI_GD_PIN_FIRST=0 to go back to newest-live-wins.
+          OH_PIN_FIRST: ${{ vars.AI_GD_PIN_FIRST || '1' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
@@ -120,11 +126,13 @@ jobs:
           fi
           FORCE=""
           [ "$OH_FORCE_PIN" = "true" ] && FORCE="--force"
+          PIN=""
+          [ "$OH_PIN_FIRST" = "1" ] && PIN="--pin-first"
           python3 resolve_ai_gd_conversation.py \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --pinned "$OH_PINNED_CONVERSATION_ID" \
             --avoid "$OH_AVOID_CONVERSATION_IDS" \
-            $FORCE || true
+            $FORCE $PIN || true
           # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
           # for the case where it crashed before writing anything.
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
