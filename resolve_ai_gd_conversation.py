@@ -122,6 +122,9 @@ def main():
     ap.add_argument("--force", action="store_true", help="use --pinned unconditionally")
     ap.add_argument("--pin-first", action="store_true",
                     help="keep the pin while it is live (old behaviour)")
+    ap.add_argument("--newest", action="store_true",
+                    help="follow the newest conversation for --repo by created_at "
+                         "(MISSING excluded); the pin is only a fallback")
     ap.add_argument("--always-pinned", action="store_true",
                     help="keep the pin whenever it exists, even when PAUSED; "
                          "hand off only when the conversation is gone")
@@ -139,7 +142,21 @@ def main():
         reason = "explicit pin (dispatch input)"
     else:
         cands = repo_conversations(args.api_base, key, args.repo, avoid)
-        if args.always_pinned and pinned:
+        if args.newest and pinned:
+            usable = [it for it in cands
+                      if str(it.get("sandbox_status") or "").upper() != "MISSING"]
+            if usable:
+                newest = max(usable, key=lambda it: str(it.get("created_at") or it.get("updated_at") or ""))
+                nid = dash(newest.get("id"))
+                if norm(nid) != norm(pinned):
+                    choice = nid
+                    reason = ("newest: %s (created %s) supersedes the pin"
+                              % (nid, newest.get("created_at")))
+                else:
+                    reason = "newest: the pin already is the newest conversation"
+            else:
+                reason = "newest: no usable conversation for this repo; keeping the pin"
+        elif args.always_pinned and pinned:
             conv = get_conv(args.api_base, key, pinned)
             if conv is not None:
                 reason = ("always-pinned: pinned exists (sandbox=%s, exec=%s)"

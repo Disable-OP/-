@@ -52,8 +52,14 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (PINNED FIRST, newest live as the fallback):
-#   resolve_ai_gd_conversation.py picks, in order:
+# Conversation target (NEWEST WINS, the pin is the fallback):
+#   resolve_ai_gd_conversation.py --newest picks the newest conversation for
+#   this repository by created_at, whatever its sandbox status (MISSING
+#   excluded); the literal pin below is used only when the search returns
+#   nothing or already is the newest.  A chat the user opens after the pin was
+#   written is therefore continued on the next cycle.  Set the repository
+#   variable AI_GD_PIN_ALWAYS=1 to freeze the pin.
+#   The older modes are still available:
 #     1. an explicit `conversation_id` dispatch input (--force);
 #     1b. the pinned conversation whenever it still EXISTS (--always-pinned,
 #         the default).  PAUSED is fine: keep_working_cloud.py resumes it.  The
@@ -128,9 +134,13 @@ jobs:
           OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
-          # Always pin: continue the pinned conversation whenever it exists,
-          # even while its sandbox is PAUSED.  Only a missing conversation may
-          # hand off.  Set AI_GD_ALLOW_DISCOVERY=1 to restore newest-live-wins.
+          # Follow the newest chat for this repository by created_at, whatever
+          # its sandbox status, so a chat opened after the pin was written is
+          # continued on the next cycle instead of being ignored.  MISSING
+          # conversations are never chosen.  Set the repository variable
+          # AI_GD_PIN_ALWAYS=1 to freeze the pin instead.
+          OH_NEWEST: ${{ vars.AI_GD_PIN_ALWAYS == '1' && '0' || '1' }}
+          # Legacy escape hatch: AI_GD_ALLOW_DISCOVERY=1 keeps newest-live-wins.
           OH_ALWAYS_PINNED: ${{ vars.AI_GD_ALLOW_DISCOVERY == '1' && '0' || '1' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
@@ -141,11 +151,13 @@ jobs:
           [ "$OH_FORCE_PIN" = "true" ] && FORCE="--force"
           AP=""
           [ "$OH_ALWAYS_PINNED" = "1" ] && AP="--always-pinned"
+          NW=""
+          [ "$OH_NEWEST" = "1" ] && NW="--newest"
           python3 resolve_ai_gd_conversation.py \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --pinned "$OH_PINNED_CONVERSATION_ID" \
             --avoid "$OH_AVOID_CONVERSATION_IDS" \
-            $FORCE $AP || true
+            $FORCE $AP $NW || true
           # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
           # for the case where it crashed before writing anything.
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
