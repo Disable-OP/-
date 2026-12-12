@@ -3,17 +3,21 @@
 
 The watchdog used to pin one conversation id forever, so starting a new chat for
 this repository left the old (idle) chat being prompted while the new one was
-ignored.  This resolver keeps the pin while it is alive and hands off to the
-newest live chat for the repository when it is not.
+ignored.  Then the pin was kept while it stayed alive, which had the same
+effect for a user who moved to a new chat: the old sandbox was still RUNNING
+for a few minutes and kept winning.
 
 Rules, in order:
-  1. --force / --pinned is used as-is (an explicit workflow_dispatch input).
-  2. The pinned conversation is kept when its sandbox is RUNNING or its
-     execution_status is running.
-  3. Otherwise the newest conversation for --repo (excluding --avoid) whose
-     sandbox is RUNNING or whose execution is running is used instead.
-  4. Otherwise the pin is kept: keep_working_cloud.py knows how to resume a
-     paused sandbox, and a handoff to a dead chat would be worse.
+  1. --force uses --pinned as-is (an explicit workflow_dispatch input).
+  2. The newest conversation for --repo (excluding --avoid) whose sandbox is
+     RUNNING/STARTING/RESUMING or whose execution_status is running wins.
+     This is the chat the user is actually in, so a new chat is followed
+     automatically and no stale chat can keep the watchdog.
+  3. --pin-first restores the old preference: keep the pin while it is live and
+     only hand off when it is dead.
+  4. With no live chat at all, --pinned is kept (keep_working_cloud.py knows how
+     to resume a paused sandbox).  Without a pin, the newest conversation for
+     the repository is used so a paused chat is resumed instead of nothing.
 
 Writes `OH_CONVERSATION_ID=<dashed-id>` to --github-env (default $GITHUB_ENV)
 so the later workflow steps inherit the choice.
@@ -77,11 +81,12 @@ def get_conv(base, key, cid):
     return body if isinstance(body, dict) and body.get("id") else None
 
 
-def newest_live(base, key, repo, avoid):
+def repo_conversations(base, key, repo, avoid):
+    """All conversations for --repo, newest first."""
     status, body = api(base, key, "/api/v1/app-conversations/search?limit=100")
     if status != 200:
         log(f"search failed ({status}): {str(body)[:160]}")
-        return None
+        return []
     items = body.get("items") if isinstance(body, dict) else body
     cands = [
         it for it in (items or [])
@@ -90,6 +95,10 @@ def newest_live(base, key, repo, avoid):
         and norm(it.get("id")) not in avoid
     ]
     cands.sort(key=lambda it: str(it.get("updated_at") or it.get("created_at") or ""), reverse=True)
+    return cands
+
+
+def first_live(base, key, cands):
     for it in cands:
         conv = get_conv(base, key, it.get("id"))
         if is_live(conv):
@@ -106,6 +115,8 @@ def main():
     ap.add_argument("--api-key-env", default="OPENHANDS_API_KEY")
     ap.add_argument("--github-env", default=os.environ.get("GITHUB_ENV", ""))
     ap.add_argument("--force", action="store_true", help="use --pinned unconditionally")
+    ap.add_argument("--pin-first", action="store_true",
+                    help="keep the pin while it is live (old behaviour)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -116,22 +127,39 @@ def main():
 
     if not key:
         reason = "no API key; keeping the pin"
-    elif not pinned or args.force:
-        reason = "explicit pin" if pinned else "no pin"
+    elif args.force and pinned:
+        reason = "explicit pin (dispatch input)"
     else:
-        conv = get_conv(args.api_base, key, pinned)
-        if is_live(conv):
-            reason = f"pinned is live (sandbox={conv.get('sandbox_status')} exec={conv.get('execution_status')})"
-        else:
-            found = newest_live(args.api_base, key, args.repo, avoid)
-            if found and norm(found.get("id")) != norm(pinned):
-                choice = dash(found.get("id"))
-                reason = (
-                    f"pinned is not live ({(conv or {}).get('sandbox_status') or 'missing'}); "
-                    f"handing off to the newest live chat"
-                )
+        cands = repo_conversations(args.api_base, key, args.repo, avoid)
+        if args.pin_first and pinned:
+            conv = get_conv(args.api_base, key, pinned)
+            if is_live(conv):
+                reason = f"pin-first: pinned is live (sandbox={conv.get('sandbox_status')})"
             else:
-                reason = "pinned is not live and no newer live chat; keeping the pin"
+                found = first_live(args.api_base, key, cands)
+                if found and norm(found.get("id")) != norm(pinned):
+                    choice = dash(found.get("id"))
+                    reason = "pin-first: pinned is not live; handing off to the newest live chat"
+                else:
+                    reason = "pin-first: pinned is not live and no live chat; keeping the pin"
+        else:
+            found = first_live(args.api_base, key, cands)
+            if found:
+                choice = dash(found.get("id"))
+                same = bool(pinned) and norm(choice) == norm(pinned)
+                if same:
+                    reason = "newest live chat is the pin"
+                elif pinned:
+                    reason = f"newest live chat (pin {pinned} is not the newest)"
+                else:
+                    reason = "newest live chat"
+            elif pinned:
+                reason = "no live chat; keeping the pin (it can be resumed)"
+            elif cands:
+                choice = dash(cands[0].get("id"))
+                reason = "no live chat; resuming the newest conversation for the repo"
+            else:
+                reason = "no conversation found for this repo"
 
     log(f"repo={args.repo} pinned={pinned or '-'} choice={choice or '-'} :: {reason}")
     if args.github_env and not args.dry_run:
