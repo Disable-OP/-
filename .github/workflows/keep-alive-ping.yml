@@ -51,7 +51,7 @@ permissions:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - name: Check out the watchdog
         uses: actions/checkout@v4
@@ -111,10 +111,12 @@ jobs:
             || echo "::warning::keepalive touch failed for the pinned AI-GD conversation"
 
       - name: Ensure both pollers are running
+        id: pollers
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
+          lost=0
           api="https://api.github.com/repos/${{ github.repository }}/actions/workflows"
           now=$(date -u +%s)
           # A run is only "active" if it is young enough to still make progress.
@@ -175,8 +177,38 @@ jobs:
             if [ "$code" != "204" ]; then
               cat /tmp/ping-dispatch.out 2>/dev/null || true
               echo "::warning::could not dispatch $wf (HTTP $code)"
+              lost=1
             fi
           done
+          # Hand the result to the fallback step below: if a poller could not be
+          # started, this tick has to carry the continuation itself.
+          echo "lost=$lost" >> "$GITHUB_OUTPUT"
+
+      - name: Continue the conversation here when no poller could be started
+        # Last-resort path: the ping normally only keeps the sandbox warm and
+        # restarts the pollers.  If neither poller could be dispatched (queue
+        # wedged, workflow disabled, dispatch API failing), nobody would ever
+        # prompt the agent, so this tick does one bounded continuation itself.
+        # It is skipped whenever a poller was started, so it cannot double-prompt.
+        if: steps.pollers.outputs.lost == '1'
+        timeout-minutes: 5
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::error::OPENHANDS_API_KEY secret is not set; cannot continue the conversation."
+            exit 1
+          fi
+          python3 keep_working_cloud.py \
+            --conversation-id "$OH_CONVERSATION_ID" \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --duration 210 \
+            --poll-seconds 15 \
+            --idle-seconds 60 \
+            --min-prompt-interval 45 \
+            --once \
+            || echo "::warning::fallback continuation failed"
 
       - name: Refresh the activity heartbeat
         env:
