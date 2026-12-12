@@ -63,7 +63,12 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   then exits 2 and the chain retries the same conversation ~12 minutes
 #   later).
 #
-#   To continue a different chat, change the AI_GD_CONVERSATION_ID repository
+#   The pin is a PREFERENCE since 2026-12-05: the `Resolve the conversation
+#   to continue` step keeps it while its sandbox is RUNNING, and hands off
+#   to the newest live AI-GD chat when the pin is paused/archived/missing.
+#   That is what makes a freshly started chat continue automatically.
+#
+#   To force a different chat, change the AI_GD_CONVERSATION_ID repository
 #   variable (Settings -> Variables -> Actions); no file edit is needed.  A
 #   one-off run can also be started from the Actions UI with a `conversation_id`
 #   input, which overrides the variable for that run only.
@@ -109,10 +114,39 @@ jobs:
       - name: Check out the watchdog
         uses: actions/checkout@v4
 
+      # The pin is a preference, not a lock: a new chat for this repository is
+      # picked up automatically.  resolve_ai_gd_conversation.py keeps the pinned
+      # conversation while it is live and hands off to the newest live chat for
+      # the repository only when the pin is dead (paused/archived/missing), so
+      # starting a fresh chat no longer strands the watchdog on an old one.
+      - name: Resolve the conversation to continue
+        id: resolve
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          FORCE=""
+          [ "$OH_FORCE_PIN" = "true" ] && FORCE="--force"
+          python3 resolve_ai_gd_conversation.py \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --pinned "$OH_PINNED_CONVERSATION_ID" \
+            --avoid "$OH_AVOID_CONVERSATION_IDS" \
+            $FORCE || true
+          # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
+          # for the case where it crashed before writing anything.
+          grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
+            || echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
+
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
           # Never let discovery switch onto the Client 10082 chat: both
           # conversations share this repository, so a bare "newest live chat"
           # lookup can land on the wrong agent and prompt it instead.
@@ -136,7 +170,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
           # Never let discovery switch onto the Client 10082 chat: both
           # conversations share this repository, so a bare "newest live chat"
           # lookup can land on the wrong agent and prompt it instead.
