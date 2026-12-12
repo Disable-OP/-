@@ -36,6 +36,12 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 # == 'true'`, the poll job hit its timeout before setting that output, the chain
 # was skipped, and the whole watchdog died silently while the sandbox was reaped.
 #
+# Workspace: the AI-GD sandbox mounts the checkout at
+#   /workspace/project/AI-GD-2.011-Reconstruction
+# (the older /home/z/my-project path is gone).  The poll step passes that path
+# explicitly as --touch-path, so the keepalive does not depend on the
+# conversation metadata and can never create a stray directory.
+#
 # Required repository secret:
 #   OPENHANDS_API_KEY   OpenHands Cloud API key
 #
@@ -186,6 +192,7 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --duration "$OH_DURATION" \
+            --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
             --poll-seconds 10 \
             --idle-seconds 15 \
             --min-prompt-interval 60 \
