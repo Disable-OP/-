@@ -69,7 +69,7 @@ jobs:
         with:
           token: ${{ github.token }}
 
-      - name: continue (or, after 20 minutes of 404s, recreate) the conversation
+      - name: continue (or, after 20 minutes of failures, recreate) the conversation
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           FORCE: ${{ inputs.force }}
@@ -107,33 +107,46 @@ jobs:
             git push -q origin HEAD:main && echo "::notice::committed $1"
           }
 
-          CODE=$(api -o /tmp/conv.json -w '%{http_code}' \
-            "$BASE/api/v1/app-conversations?ids=$PIN") || CODE=000
-          echo "GET conversation: HTTP $CODE"
-
-          if [ "$CODE" = "200" ]; then
-            python3 - <<'PY' > /tmp/conv.txt
-          import json
-          d = json.load(open('/tmp/conv.json'))
-          c = (d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else {})) or {}
-          print(c.get('execution_status') or '-')
-          print(c.get('sandbox_id') or '-')
-          print(c.get('updated_at') or '')
-          PY
-            EXEC=$(sed -n 1p /tmp/conv.txt)
-            SANDBOX=$(sed -n 2p /tmp/conv.txt)
-            UPD=$(sed -n 3p /tmp/conv.txt)
-            echo "execution_status=$EXEC sandbox=$SANDBOX updated_at=$UPD"
-
-            if [ -f .watchdog-gone-since ]; then
-              git rm -q --cached .watchdog-gone-since 2>/dev/null || true
-              rm -f .watchdog-gone-since
-              commit_state "pin $PIN is alive again; cleared the 404 marker"
+          # Start (or age) the gone timer. Returns 0 while the condition is
+          # still inside the grace period, 1 once the pin should be replaced.
+          gone_or_wait() {
+            NOW=$(date +%s)
+            if [ ! -f .watchdog-gone-since ]; then
+              printf '%s\n' "$NOW" > .watchdog-gone-since
+              commit_state "$1; starting the ${GONE_AFTER_SECONDS}s gone timer"
+              echo "::warning::$1; will recreate only if this persists"
+              return 0
             fi
+            SINCE=$(head -1 .watchdog-gone-since | tr -d '[:space:]')
+            AGE=$((NOW - ${SINCE:-$NOW}))
+            echo "$1 has persisted for ${AGE}s (threshold ${GONE_AFTER_SECONDS}s)"
+            [ "$AGE" -lt "$GONE_AFTER_SECONDS" ] && return 0
+            return 1
+          }
+
+          clear_gone() {
+            [ -f .watchdog-gone-since ] || return 0
+            rm -f .watchdog-gone-since
+            commit_state "pin $PIN is healthy again; cleared the gone marker"
+          }
+
+          # Returns 0 when the cycle is handled, 1 when the pin must be replaced.
+          handle_alive() {
+            EXEC="$1"; SANDBOX="$2"; UPD="$3"
+            # A pin whose sandbox is gone can never receive a message: same
+            # failure as a 404 and it needs the same timer. The old version only
+            # looked at the conversation's own 404, so it kept "succeeding"
+            # forever against a dead sandbox.
+            case "$SANDBOX" in
+              ""|"-"|"None"|"null")
+                gone_or_wait "pin $PIN has no sandbox" && return 0
+                return 1 ;;
+            esac
 
             if [ "$EXEC" = "running" ]; then
+              clear_gone
               echo "conversation is running; nothing to do this cycle"
-              exit 0
+              return 0
             fi
 
             AGE=$(python3 - "$UPD" <<'PY'
@@ -153,45 +166,57 @@ jobs:
             )
             if [ "$FORCE" != "true" ] && [ "$AGE" -lt "$COOLDOWN_SECONDS" ]; then
               echo "last activity ${AGE}s ago (< ${COOLDOWN_SECONDS}s); cooling down"
-              exit 0
+              return 0
             fi
 
-            if [ -n "$SANDBOX" ] && [ "$SANDBOX" != "-" ]; then
-              RS=$(api -o /dev/null -w '%{http_code}' -X POST \
-                "$BASE/api/v1/sandboxes/$SANDBOX/resume") || RS=000
-              echo "resume sandbox: HTTP $RS"
-            fi
+            RS=$(api -o /dev/null -w '%{http_code}' -X POST \
+              "$BASE/api/v1/sandboxes/$SANDBOX/resume") || RS=000
+            echo "resume sandbox: HTTP $RS"
+            case "$RS" in
+              2*) ;;
+              *) echo "::warning::resume returned HTTP $RS; sending anyway" ;;
+            esac
+
             BODY=$(python3 -c 'import json,sys; print(json.dumps({"role":"user","content":[{"type":"text","text":sys.argv[1]}],"run":True}))' "$PROMPT")
             SM=$(api -o /tmp/send.json -w '%{http_code}' -X POST \
               -d "$BODY" "$BASE/api/v1/app-conversations/$PIN/send-message") || SM=000
             echo "send continuation: HTTP $SM"
             head -c 400 /tmp/send.json 2>/dev/null || true
             echo
-            exit 0
-          fi
+            case "$SM" in
+              2*) clear_gone; return 0 ;;
+            esac
+            gone_or_wait "send-message to pin $PIN fails (HTTP $SM)" && return 0
+            return 1
+          }
 
-          if [ "$CODE" != "404" ]; then
+          CODE=$(api -o /tmp/conv.json -w '%{http_code}' \
+            "$BASE/api/v1/app-conversations?ids=$PIN") || CODE=000
+          echo "GET conversation: HTTP $CODE"
+
+          if [ "$CODE" = "200" ]; then
+            python3 - <<'PY' > /tmp/conv.txt
+          import json
+          d = json.load(open('/tmp/conv.json'))
+          c = (d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else {})) or {}
+          print(c.get('execution_status') or '-')
+          print(c.get('sandbox_id') or '-')
+          print(c.get('updated_at') or '')
+          PY
+            EXEC=$(sed -n 1p /tmp/conv.txt)
+            SANDBOX=$(sed -n 2p /tmp/conv.txt)
+            UPD=$(sed -n 3p /tmp/conv.txt)
+            echo "execution_status=$EXEC sandbox=$SANDBOX updated_at=$UPD"
+            handle_alive "$EXEC" "$SANDBOX" "$UPD" && exit 0
+          elif [ "$CODE" = "404" ]; then
+            gone_or_wait "404 on pin $PIN" && exit 0
+          else
             # 401/403/429/5xx/000: a transient failure must never re-pin us.
             echo "::warning::transient HTTP $CODE from the conversation lookup; keeping pin $PIN unchanged"
             exit 0
           fi
 
-          # 404. Require it to persist before believing the conversation is gone.
-          NOW=$(date +%s)
-          if [ ! -f .watchdog-gone-since ]; then
-            printf '%s\n' "$NOW" > .watchdog-gone-since
-            commit_state "404 on pin $PIN; starting the 20-minute gone timer"
-            echo "::warning::pin $PIN returned 404; will recreate only if this persists"
-            exit 0
-          fi
-          SINCE=$(head -1 .watchdog-gone-since | tr -d '[:space:]')
-          AGE=$((NOW - ${SINCE:-$NOW}))
-          echo "404 has persisted for ${AGE}s (threshold ${GONE_AFTER_SECONDS}s)"
-          if [ "$AGE" -lt "$GONE_AFTER_SECONDS" ]; then
-            exit 0
-          fi
-
-          echo "::warning::pin $PIN has been gone for ${AGE}s; creating a replacement conversation"
+          echo "::warning::pin $PIN is unusable; creating a replacement conversation"
           BODY=$(python3 -c 'import json,sys; print(json.dumps({
             "initial_user_msg": sys.argv[1],
             "selected_repository": sys.argv[2],
@@ -222,7 +247,7 @@ jobs:
           echo "::notice::new conversation $NEW"
           printf '%s\n' "$NEW" > .watchdog-pin
           rm -f .watchdog-gone-since
-          commit_state "pin -> $NEW (previous pin gone for ${AGE}s)"
+          commit_state "pin -> $NEW (previous pin unusable)"
 
   chain:
     needs: continue
