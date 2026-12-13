@@ -42,6 +42,7 @@ permissions:
 
 env:
   PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  EXPECTED_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   API_BASE: https://app.all-hands.dev
   STALE_MINUTES: "25"
   LONG_TURN_MINUTES: "90"
@@ -145,6 +146,23 @@ jobs:
           if not conv:
               print("::error::conversation %s is not in the API (MISSING)" % pin)
               sys.exit(1)
+
+          # Repo fence: this repo also drives the Blockman-10082 and GuestOS
+          # chats, and .watchdog-pin is a plain file that any run may rewrite.
+          # A pin that resolves to a conversation attached to another project
+          # must NOT be prompted with the GD prompt - that is exactly how a
+          # watchdog ends up "continuing a different conversation".  Refuse and
+          # go red instead; the sentinel/guard then revive the right pin.
+          expected = os.environ.get("EXPECTED_REPO", "")
+          repo = conv.get("selected_repository")
+          if expected and repo != expected:
+              print(
+                  "::error::pin %s is attached to %r, expected %r - refusing to prompt"
+                  % (pin, repo, expected)
+              )
+              print("\n".join(out))
+              sys.exit(1)
+          out.append("repo=%s (expected)" % repo)
 
           state = conv.get("execution_status")
           sandbox = conv.get("sandbox_status")
