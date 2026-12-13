@@ -1,35 +1,48 @@
 name: continue-ai-gd-always
 
-# LAST-RESORT CONTINUATION for the GD 2.011 reconstruction chat
-# (conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8).
+# LAST-RESORT CONTINUATION for the GD 2.011 reconstruction chat.
 #
-# The primary watchdog is keep-working-ai-gd.yml: it polls for 12 minutes,
-# keeps the sandbox warm and chains itself.  This workflow exists only for the
-# one failure that the primary watchdog cannot survive: the conversation
-# itself disappearing.  It never stops the chain:
+# The primary watchdog is keep-working-ai-gd.yml (12-minute poll, sandbox touch,
+# chain).  This workflow exists for the failures that one cannot survive: the
+# conversation sitting PAUSED with nobody polling, or the conversation itself
+# being gone.  It is deliberately tiny and stateless apart from two marker files.
 #
-#   * pin exists and is running            -> do nothing this cycle
-#   * pin exists, not running (PAUSED etc) -> resume the sandbox, post the
-#                                             continuation prompt
-#   * pin is gone (404 / empty result)     -> CREATE a new conversation on the
-#                                             same repository with the same
-#                                             prompt, then commit the new id to
-#                                             .watchdog-pin so the next cycle
-#                                             (and keep-working-ai-gd.yml, which
-#                                             reads the same file) continues it
-#   * always                              -> re-dispatch itself, unless the run
-#                                            was cancelled
+# HARD RULES (s2707c):
 #
-# The creation payload is logged verbatim: if the API rejects it the step is
-# non-fatal and the primary watchdog keeps running unchanged.
+#   * NEVER create a replacement conversation because of a transient error.
+#     Only an HTTP 404 counts as "gone", and only when it has persisted for
+#     20 minutes across cycles (.watchdog-gone-since).  A 401/403/429/5xx/timeout
+#     used to be read as "gone" and would silently re-pin the watchdog to a
+#     brand-new chat - i.e. it would start continuing a DIFFERENT conversation.
 #
-# Required repository secret: OPENHANDS_API_KEY (same one the primary uses).
+#   * NEVER post the continuation prompt more often than COOLDOWN_SECONDS.
+#     The old version chained itself every ~15 seconds and posted on every cycle
+#     while the agent was still starting, queueing duplicate prompts.  The
+#     cooldown is measured against the conversation's own updated_at, so it needs
+#     no extra state.
+#
+#   * The pin is authoritative.  It is never changed except by the 20-minute 404
+#     path, and a manual dispatch with `force` bypasses the cooldown only.
+#
+#   * The chain job always dispatches a replacement run unless cancelled, but it
+#     sleeps CHAIN_DELAY_SECONDS first so the cadence is minutes, not seconds.
+#
+# Required repository secret: OPENHANDS_API_KEY.
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: Ignore the prompt cooldown for this one run
+        required: false
+        default: "false"
   schedule:
-    # Cheap: one short job per 15 minutes, no long poll window.
     - cron: "*/15 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/continue-ai-gd-always.yml"
+      - ".github/prompts/ai-gd-continue.txt"
 
 concurrency:
   group: continue-ai-gd-always
@@ -43,6 +56,9 @@ env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   API_BASE: https://app.all-hands.dev
+  COOLDOWN_SECONDS: "240"
+  GONE_AFTER_SECONDS: "1200"
+  CHAIN_DELAY_SECONDS: "300"
 
 jobs:
   continue:
@@ -53,9 +69,10 @@ jobs:
         with:
           token: ${{ github.token }}
 
-      - name: continue (or recreate) the conversation
+      - name: continue (or, after 20 minutes of 404s, recreate) the conversation
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -u
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
@@ -81,21 +98,67 @@ jobs:
               -H "Content-Type: application/json" "$@"
           }
 
-          CONV_STATUS=$(api -o /tmp/conv.json -w '%{http_code}' \
-            "$BASE/api/v1/app-conversations?ids=$PIN") || CONV_STATUS=000
-          echo "GET conversation: HTTP $CONV_STATUS"
+          commit_state() {
+            git config user.name "openhands-watchdog"
+            git config user.email "openhands@all-hands.dev"
+            git add -A .watchdog-pin .watchdog-gone-since 2>/dev/null || true
+            git diff --cached --quiet && return 0
+            git commit -q -m "watchdog: $1"
+            git push -q origin HEAD:main && echo "::notice::committed $1"
+          }
 
-          EXEC=""
-          SANDBOX=""
-          if [ "$CONV_STATUS" = "200" ]; then
-            EXEC=$(python3 -c 'import json;d=json.load(open("/tmp/conv.json"));c=(d[0] if isinstance(d,list) and d else (d if isinstance(d,dict) else {})) or {};print(c.get("execution_status") or "-")')
-            SANDBOX=$(python3 -c 'import json;d=json.load(open("/tmp/conv.json"));c=(d[0] if isinstance(d,list) and d else (d if isinstance(d,dict) else {})) or {};print(c.get("sandbox_id") or "-")')
-          fi
-          echo "execution_status=$EXEC sandbox=$SANDBOX"
+          CODE=$(api -o /tmp/conv.json -w '%{http_code}' \
+            "$BASE/api/v1/app-conversations?ids=$PIN") || CODE=000
+          echo "GET conversation: HTTP $CODE"
 
-          if [ "$CONV_STATUS" = "200" ] && [ "$EXEC" != "running" ]; then
+          if [ "$CODE" = "200" ]; then
+            python3 - <<'PY' > /tmp/conv.txt
+          import json
+          d = json.load(open('/tmp/conv.json'))
+          c = (d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else {})) or {}
+          print(c.get('execution_status') or '-')
+          print(c.get('sandbox_id') or '-')
+          print(c.get('updated_at') or '')
+          PY
+            EXEC=$(sed -n 1p /tmp/conv.txt)
+            SANDBOX=$(sed -n 2p /tmp/conv.txt)
+            UPD=$(sed -n 3p /tmp/conv.txt)
+            echo "execution_status=$EXEC sandbox=$SANDBOX updated_at=$UPD"
+
+            if [ -f .watchdog-gone-since ]; then
+              git rm -q --cached .watchdog-gone-since 2>/dev/null || true
+              rm -f .watchdog-gone-since
+              commit_state "pin $PIN is alive again; cleared the 404 marker"
+            fi
+
+            if [ "$EXEC" = "running" ]; then
+              echo "conversation is running; nothing to do this cycle"
+              exit 0
+            fi
+
+            AGE=$(python3 - "$UPD" <<'PY'
+          import datetime, sys
+          raw = sys.argv[1].strip()
+          if not raw:
+              print(10 ** 9)
+              raise SystemExit
+          try:
+              t = datetime.datetime.fromisoformat(raw.replace('Z', '+00:00'))
+          except ValueError:
+              print(10 ** 9)
+              raise SystemExit
+          now = datetime.datetime.now(datetime.timezone.utc)
+          print(max(0, int((now - t).total_seconds())))
+          PY
+            )
+            if [ "$FORCE" != "true" ] && [ "$AGE" -lt "$COOLDOWN_SECONDS" ]; then
+              echo "last activity ${AGE}s ago (< ${COOLDOWN_SECONDS}s); cooling down"
+              exit 0
+            fi
+
             if [ -n "$SANDBOX" ] && [ "$SANDBOX" != "-" ]; then
-              RS=$(api -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/sandboxes/$SANDBOX/resume") || RS=000
+              RS=$(api -o /dev/null -w '%{http_code}' -X POST \
+                "$BASE/api/v1/sandboxes/$SANDBOX/resume") || RS=000
               echo "resume sandbox: HTTP $RS"
             fi
             BODY=$(python3 -c 'import json,sys; print(json.dumps({"role":"user","content":[{"type":"text","text":sys.argv[1]}],"run":True}))' "$PROMPT")
@@ -107,13 +170,28 @@ jobs:
             exit 0
           fi
 
-          if [ "$CONV_STATUS" = "200" ]; then
-            echo "conversation is running; nothing to do this cycle"
+          if [ "$CODE" != "404" ]; then
+            # 401/403/429/5xx/000: a transient failure must never re-pin us.
+            echo "::warning::transient HTTP $CODE from the conversation lookup; keeping pin $PIN unchanged"
             exit 0
           fi
 
-          # The pin is gone: start a fresh conversation on the same repository.
-          echo "::warning::pin $PIN is not usable; creating a replacement conversation"
+          # 404. Require it to persist before believing the conversation is gone.
+          NOW=$(date +%s)
+          if [ ! -f .watchdog-gone-since ]; then
+            printf '%s\n' "$NOW" > .watchdog-gone-since
+            commit_state "404 on pin $PIN; starting the 20-minute gone timer"
+            echo "::warning::pin $PIN returned 404; will recreate only if this persists"
+            exit 0
+          fi
+          SINCE=$(head -1 .watchdog-gone-since | tr -d '[:space:]')
+          AGE=$((NOW - ${SINCE:-$NOW}))
+          echo "404 has persisted for ${AGE}s (threshold ${GONE_AFTER_SECONDS}s)"
+          if [ "$AGE" -lt "$GONE_AFTER_SECONDS" ]; then
+            exit 0
+          fi
+
+          echo "::warning::pin $PIN has been gone for ${AGE}s; creating a replacement conversation"
           BODY=$(python3 -c 'import json,sys; print(json.dumps({
             "initial_user_msg": sys.argv[1],
             "selected_repository": sys.argv[2],
@@ -143,17 +221,14 @@ jobs:
           fi
           echo "::notice::new conversation $NEW"
           printf '%s\n' "$NEW" > .watchdog-pin
-          git config user.name "openhands-watchdog"
-          git config user.email "openhands@all-hands.dev"
-          git add .watchdog-pin
-          git commit -q -m "watchdog: pin -> $NEW (previous pin no longer usable)" || exit 0
-          git push -q origin HEAD:main && echo "::notice::pinned $NEW"
+          rm -f .watchdog-gone-since
+          commit_state "pin -> $NEW (previous pin gone for ${AGE}s)"
 
   chain:
     needs: continue
     if: always() && !cancelled()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: re-enable this workflow if GitHub disabled it
         env:
@@ -165,10 +240,15 @@ jobs:
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/continue-ai-gd-always.yml/enable" \
             -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
 
-      - name: dispatch the next cycle
+      - name: space the next cycle, then dispatch it
         env:
           GH_TOKEN: ${{ github.token }}
+          DELAY: "300"
         run: |
+          # The old chain dispatched immediately, which turned the 15-minute cron
+          # into a ~15-second hot loop (thousands of runs a day) and posted the
+          # prompt over and over while the agent was still starting.
+          sleep "${DELAY:-300}"
           code=000
           for attempt in 1 2 3 4 5; do
             code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
@@ -179,6 +259,6 @@ jobs:
               -d '{"ref":"main"}') || code=000
             echo "dispatch attempt $attempt: HTTP $code"
             [ "$code" = "204" ] && break
-            sleep 15
+            sleep 20
           done
           [ "$code" = "204" ] || { cat /tmp/dispatch.out 2>/dev/null || true; exit 1; }
