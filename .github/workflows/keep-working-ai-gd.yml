@@ -52,29 +52,27 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (THE PIN ALWAYS WINS, s2669l):
-#   The watchdog continues 4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and nothing
-#   else.  The resolve step still runs the resolver for its status line, but a
-#   hard rewrite puts the pin back into GITHUB_ENV whenever the resolver picked
-#   anything else, unless a human dispatched an explicit conversation_id.
-#   Earlier revisions defaulted to --newest, so any chat opened for this
-#   repository silently took the watchdog over.  Newest-wins is now opt-in via
-#   the repository variable AI_GD_FOLLOW_NEWEST=1.
-#   The older modes are still available:
+# Conversation target (CONTINUE WHATEVER IS RUNNING, s2675g):
+#   The default is --prefer-running: the resolver follows the conversation whose
+#   execution_status is running (the chat an agent is working in right now),
+#   else the pin while it is live, else the newest live chat for the
+#   repository.  The pin (AI_GD_PINNED_CONVERSATION_ID below) is
+#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and is what a fresh cycle continues
+#   when nothing else is running.
+#   The resolve step trusts the resolver's answer only when it prints
+#   handoff=1 (it deliberately left the pin) or when a human dispatched an
+#   explicit conversation_id.  handoff=1 covers both a chat that is running
+#   right now and a pin that is no longer usable (MISSING / not live) with a
+#   live chat available, so the watchdog can never get stuck prompting a dead
+#   conversation.  A resolver crash prints no marker and is rewritten back to
+#   the pin.
+#   Other modes are still available:
 #     1. an explicit `conversation_id` dispatch input (--force);
-#     1b. the pinned conversation whenever it still EXISTS (--always-pinned,
-#         the default).  PAUSED is fine: keep_working_cloud.py resumes it.  The
-#         watchdog therefore always continues
-#         4253bdcc-e760-4e77-a808-3c8a40c8d7b8;
-#     2. only if the pinned id is gone entirely: the newest live conversation
-#        for Disable-OP/AI-GD-2.011-Reconstruction.
-#
-#   Why --always-pinned and not --pin-first: pin-first only held the pin while
-#   its sandbox was RUNNING/STARTING/RESUMING.  A paused pinned sandbox (the
-#   normal state after 20 idle minutes) then lost to any other live chat for the
-#   same repository, and the watchdog silently continued THAT conversation.
-#   Existence, not liveness, is the correct test.  Set the repository variable
-#   AI_GD_ALLOW_DISCOVERY=1 to go back to newest-live-wins.
+#     2. --always-pinned (repository variable AI_GD_PIN_ALWAYS=1) freezes the
+#        pin even when another chat is running;
+#     3. --newest (repository variable AI_GD_FOLLOW_NEWEST=1) restores
+#        newest-live-wins, where any chat opened for this repository takes the
+#        watchdog over.
 #
 #   Discovery is fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
 #   conversation id, and keep_working_cloud.py skips it when looking for a
@@ -175,15 +173,17 @@ jobs:
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
             || echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
           resolved=$(grep -m1 '^OH_CONVERSATION_ID=' "$GITHUB_ENV" | cut -d= -f2-)
-          # PIN GUARD (s2669l, relaxed in s2675f).  The resolver may only
-          # leave the pin when (a) a human dispatched an explicit
-          # conversation_id (OH_FORCE_PIN), or (b) it picked a chat whose
-          # execution_status is running - i.e. the chat an agent is working in
-          # right now, which is exactly what "always continue" means across
-          # sessions.  Any other answer (a stale repository variable, a
-          # half-failed search) is rewritten back to the pin.
+          # PIN GUARD (s2669l, relaxed in s2675f, marker-based in s2675g).  The
+          # resolver may leave the pin when (a) a human dispatched an explicit
+          # conversation_id (OH_FORCE_PIN), or (b) it printed handoff=1: a chat
+          # whose execution_status is running (the chat an agent is working in
+          # right now - exactly what "always continue" means across sessions),
+          # or the pin is no longer usable (MISSING / not live) and a live chat
+          # exists.  A resolver that crashed prints no marker, and its answer is
+          # rewritten back to the pin so a half-failed search can never move the
+          # watchdog onto an unrelated chat.
           if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ] \
-             && ! printf '%s' "$RESOLVE_LOG" | grep -q 'running chat'; then
+             && ! printf '%s' "$RESOLVE_LOG" | grep -q 'handoff=1'; then
             echo "::warning::resolver chose $resolved; overriding back to the pinned $OH_PINNED_CONVERSATION_ID"
             grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
             echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV.pin"

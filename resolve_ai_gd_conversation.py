@@ -222,7 +222,14 @@ def main():
             else:
                 reason = "no conversation found for this repo"
 
-    log(f"repo={args.repo} pinned={pinned or '-'} choice={choice or '-'} :: {reason}")
+    # Machine-readable handoff marker for the workflow's pin guard: 1 means the
+    # resolver deliberately left the pin (a running chat, or the pin is no
+    # longer usable and a live chat exists).  The guard only trusts an answer
+    # that carries this marker, so a half-failed search cannot move the
+    # watchdog onto an unrelated chat.
+    handoff = 1 if (choice and pinned and norm(choice) != norm(pinned)) else 0
+    log(f"repo={args.repo} pinned={pinned or '-'} choice={choice or '-'} "
+        f"handoff={handoff} :: {reason}")
     if args.github_env and not args.dry_run:
         with open(args.github_env, "a", encoding="utf-8") as fh:
             fh.write(f"OH_CONVERSATION_ID={choice}\n")
