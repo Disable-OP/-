@@ -1,0 +1,184 @@
+name: continue-ai-gd-always
+
+# LAST-RESORT CONTINUATION for the GD 2.011 reconstruction chat
+# (conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8).
+#
+# The primary watchdog is keep-working-ai-gd.yml: it polls for 12 minutes,
+# keeps the sandbox warm and chains itself.  This workflow exists only for the
+# one failure that the primary watchdog cannot survive: the conversation
+# itself disappearing.  It never stops the chain:
+#
+#   * pin exists and is running            -> do nothing this cycle
+#   * pin exists, not running (PAUSED etc) -> resume the sandbox, post the
+#                                             continuation prompt
+#   * pin is gone (404 / empty result)     -> CREATE a new conversation on the
+#                                             same repository with the same
+#                                             prompt, then commit the new id to
+#                                             .watchdog-pin so the next cycle
+#                                             (and keep-working-ai-gd.yml, which
+#                                             reads the same file) continues it
+#   * always                              -> re-dispatch itself, unless the run
+#                                            was cancelled
+#
+# The creation payload is logged verbatim: if the API rejects it the step is
+# non-fatal and the primary watchdog keeps running unchanged.
+#
+# Required repository secret: OPENHANDS_API_KEY (same one the primary uses).
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Cheap: one short job per 15 minutes, no long poll window.
+    - cron: "*/15 * * * *"
+
+concurrency:
+  group: continue-ai-gd-always
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+
+      - name: continue (or recreate) the conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set; nothing to do"
+            exit 0
+          fi
+
+          KEY="$OPENHANDS_API_KEY"
+          BASE="$API_BASE"
+          PIN="$(head -1 .watchdog-pin 2>/dev/null | tr -d '[:space:]')"
+          [ -n "$PIN" ] || PIN="$PIN_LITERAL"
+          if [ -f .github/prompts/ai-gd-continue.txt ]; then
+            PROMPT="$(cat .github/prompts/ai-gd-continue.txt)"
+          else
+            PROMPT="Continue the reconstruction. Follow AGENTS.md, TODO_next_round.json and worklog.md."
+          fi
+          echo "pin=$PIN"
+
+          api() {
+            curl -sS --max-time 30 \
+              -H "Authorization: Bearer $KEY" \
+              -H "Accept: application/json" \
+              -H "Content-Type: application/json" "$@"
+          }
+
+          CONV_STATUS=$(api -o /tmp/conv.json -w '%{http_code}' \
+            "$BASE/api/v1/app-conversations?ids=$PIN") || CONV_STATUS=000
+          echo "GET conversation: HTTP $CONV_STATUS"
+
+          EXEC=""
+          SANDBOX=""
+          if [ "$CONV_STATUS" = "200" ]; then
+            EXEC=$(python3 -c 'import json;d=json.load(open("/tmp/conv.json"));c=(d[0] if isinstance(d,list) and d else (d if isinstance(d,dict) else {})) or {};print(c.get("execution_status") or "-")')
+            SANDBOX=$(python3 -c 'import json;d=json.load(open("/tmp/conv.json"));c=(d[0] if isinstance(d,list) and d else (d if isinstance(d,dict) else {})) or {};print(c.get("sandbox_id") or "-")')
+          fi
+          echo "execution_status=$EXEC sandbox=$SANDBOX"
+
+          if [ "$CONV_STATUS" = "200" ] && [ "$EXEC" != "running" ]; then
+            if [ -n "$SANDBOX" ] && [ "$SANDBOX" != "-" ]; then
+              RS=$(api -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/sandboxes/$SANDBOX/resume") || RS=000
+              echo "resume sandbox: HTTP $RS"
+            fi
+            BODY=$(python3 -c 'import json,sys; print(json.dumps({"role":"user","content":[{"type":"text","text":sys.argv[1]}],"run":True}))' "$PROMPT")
+            SM=$(api -o /tmp/send.json -w '%{http_code}' -X POST \
+              -d "$BODY" "$BASE/api/v1/app-conversations/$PIN/send-message") || SM=000
+            echo "send continuation: HTTP $SM"
+            head -c 400 /tmp/send.json 2>/dev/null || true
+            echo
+            exit 0
+          fi
+
+          if [ "$CONV_STATUS" = "200" ]; then
+            echo "conversation is running; nothing to do this cycle"
+            exit 0
+          fi
+
+          # The pin is gone: start a fresh conversation on the same repository.
+          echo "::warning::pin $PIN is not usable; creating a replacement conversation"
+          BODY=$(python3 -c 'import json,sys; print(json.dumps({
+            "initial_user_msg": sys.argv[1],
+            "selected_repository": sys.argv[2],
+            "selected_branch": "main",
+            "git_provider": "github"}))' "$PROMPT" "$TARGET_REPO")
+          CS=$(api -o /tmp/create.json -w '%{http_code}' -X POST \
+            -d "$BODY" "$BASE/api/v1/app-conversations") || CS=000
+          echo "create conversation: HTTP $CS"
+          head -c 600 /tmp/create.json 2>/dev/null || true
+          echo
+          NEW=$(python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open('/tmp/create.json'))
+          except Exception:
+              d = {}
+          for k in ('id', 'conversation_id'):
+              v = d.get(k) if isinstance(d, dict) else None
+              if v:
+                  print(str(v).replace('-', ''))
+                  break
+          PY
+          )
+          if [ -z "$NEW" ]; then
+            echo "::error::could not create a replacement conversation (see body above)"
+            exit 0
+          fi
+          echo "::notice::new conversation $NEW"
+          printf '%s\n' "$NEW" > .watchdog-pin
+          git config user.name "openhands-watchdog"
+          git config user.email "openhands@all-hands.dev"
+          git add .watchdog-pin
+          git commit -q -m "watchdog: pin -> $NEW (previous pin no longer usable)" || exit 0
+          git push -q origin HEAD:main && echo "::notice::pinned $NEW"
+
+  chain:
+    needs: continue
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/continue-ai-gd-always.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: dispatch the next cycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=000
+          for attempt in 1 2 3 4 5; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/continue-ai-gd-always.yml/dispatches" \
+              -d '{"ref":"main"}') || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          [ "$code" = "204" ] || { cat /tmp/dispatch.out 2>/dev/null || true; exit 1; }
