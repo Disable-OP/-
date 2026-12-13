@@ -10,7 +10,9 @@ name: Keep sandbox alive (5-minute ping)
 #
 # This workflow is deliberately tiny and stateless: one short job every
 # 5 minutes that
-#   1. RE-ENABLES all watchdog workflows through the API if they are disabled,
+#   1. RE-ENABLES every watchdog workflow through the API if it is disabled
+#      (including continue-ai-gd-always, which is the only 5-minute
+#      continuation chain, and the guard/sentinel that revive the others),
 #      so a click on "Disable workflow" (or GitHub's inactivity rule) cannot
 #      stop a watchdog for more than one tick;
 #   2. FAILS LOUDLY if the schedule/push triggers have been stripped out of a
@@ -60,7 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for wf in keep-working.yml keep-working-ai-gd.yml keep-alive-ping.yml; do
+          for wf in keep-working.yml keep-working-ai-gd.yml continue-ai-gd-always.yml \
+                  watchdog-guard.yml watchdog-sentinel.yml keep-alive-ping.yml; do
             code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
@@ -73,7 +76,8 @@ jobs:
           # Enable/disable state lives in GitHub; the triggers live in the file.
           # If the file lost them, no runner can fix it - fail so it is visible.
           miss=0
-          for f in keep-working.yml keep-working-ai-gd.yml keep-alive-ping.yml; do
+          for f in keep-working.yml keep-working-ai-gd.yml continue-ai-gd-always.yml \
+                   keep-alive-ping.yml; do
             grep -qE '^\s*-\s*cron:' ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no schedule trigger"; miss=1; }
             grep -qE '^\s*push:'    ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no push trigger"; miss=1; }
           done
