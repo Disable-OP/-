@@ -52,13 +52,22 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (ALWAYS THE PIN, s2676c):
-#   The pin (AI_GD_PINNED_CONVERSATION_ID below) is
-#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and is AUTHORITATIVE: every cycle
-#   continues it whatever its sandbox status (a PAUSED sandbox is resumable),
-#   and the resolver only hands off when that id is gone entirely.  This is the
-#   reconstruction chat whose sandbox mounts
-#   /workspace/project/AI-GD-2.011-Reconstruction.
+# Conversation target (ALWAYS THE PIN, s2676c + s2677):
+#   The pin is AUTHORITATIVE: every cycle continues it whatever its sandbox
+#   status (a PAUSED sandbox is resumable), and the resolver only hands off
+#   when that id is gone entirely.  This is the reconstruction chat whose
+#   sandbox mounts /workspace/project/AI-GD-2.011-Reconstruction.
+#   WHERE THE PIN COMES FROM (first non-empty wins):
+#     1. the `conversation_id` dispatch input (one run, --force);
+#     2. the repository variable AI_GD_PINNED_CONVERSATION_ID (no commit
+#        needed - set it in Settings > Secrets and variables > Actions);
+#     3. .watchdog-pin in this repository (written automatically when the
+#        watchdog has to adopt a different chat because the pinned id is gone);
+#     4. the literal AI_GD_PINNED_CONVERSATION_ID in the env block below,
+#        currently 4253bdcc-e760-4e77-a808-3c8a40c8d7b8.
+#   An adopted pin is committed back to .watchdog-pin, so the watchdog keeps
+#   following the chat that actually exists instead of re-running discovery
+#   every cycle.
 #   Set the repository variable AI_GD_PIN_ALWAYS=0 to restore discovery
 #   (--prefer-running: follow whichever chat for this repository is running).
 #   The resolve step trusts the resolver's answer only when it prints
@@ -114,7 +123,7 @@ env:
   AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -133,7 +142,14 @@ jobs:
         id: resolve
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_PINNED_CONVERSATION_ID: ${{ inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
+          # PIN PRECEDENCE (s2677): dispatch input > repository variable
+          # AI_GD_PINNED_CONVERSATION_ID > .watchdog-pin (written by an earlier
+          # adoption) > the literal in the workflow env.  The variable lets the
+          # target move without a commit; .watchdog-pin keeps the watchdog on a
+          # live chat after the pinned id disappears, instead of re-adopting a
+          # different chat on every cycle.
+          OH_PIN_VAR: ${{ vars.AI_GD_PINNED_CONVERSATION_ID }}
+          OH_PIN_INPUT: ${{ inputs.conversation_id }}
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
           OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
           # Follow the newest chat for this repository by created_at, whatever
@@ -153,8 +169,16 @@ jobs:
           OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '0' && '0' || '1' }}
           OH_PREFER_RUNNING: '0'
         run: |
+          PIN="$OH_PIN_INPUT"
+          [ -n "$PIN" ] || PIN="$OH_PIN_VAR"
+          if [ -z "$PIN" ] && [ -f .watchdog-pin ]; then
+            PIN=$(head -1 .watchdog-pin | tr -d '[:space:]')
+          fi
+          [ -n "$PIN" ] || PIN="$AI_GD_PINNED_CONVERSATION_ID"
+          echo "OH_PINNED_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
+          echo "[pin] continuing $PIN"
           if [ -z "$OPENHANDS_API_KEY" ]; then
-            echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
+            echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
             exit 0
           fi
           FORCE=""
@@ -167,14 +191,14 @@ jobs:
           [ "$OH_PREFER_RUNNING" = "1" ] && PR="--prefer-running"
           RESOLVE_LOG=$(python3 resolve_ai_gd_conversation.py \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
-            --pinned "$OH_PINNED_CONVERSATION_ID" \
+            --pinned "$PIN" \
             --avoid "$OH_AVOID_CONVERSATION_IDS" \
             $FORCE $AP $NW $PR 2>&1) || true
           printf '%s\n' "$RESOLVE_LOG"
           # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
           # for the case where it crashed before writing anything.
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
-            || echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
+            || echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
           resolved=$(grep -m1 '^OH_CONVERSATION_ID=' "$GITHUB_ENV" | cut -d= -f2-)
           # PIN GUARD (s2669l, relaxed in s2675f, marker-based in s2675g).  The
           # resolver may leave the pin when (a) a human dispatched an explicit
@@ -185,17 +209,46 @@ jobs:
           # exists.  A resolver that crashed prints no marker, and its answer is
           # rewritten back to the pin so a half-failed search can never move the
           # watchdog onto an unrelated chat.
-          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ] \
+          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$PIN" ] \
              && ! printf '%s' "$RESOLVE_LOG" | grep -q 'handoff=1'; then
-            echo "::warning::resolver chose $resolved; overriding back to the pinned $OH_PINNED_CONVERSATION_ID"
+            echo "::warning::resolver chose $resolved; overriding back to the pinned $PIN"
             grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
-            echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV.pin"
+            echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV.pin"
             mv "$GITHUB_ENV.pin" "$GITHUB_ENV"
-            resolved="$OH_PINNED_CONVERSATION_ID"
+            resolved="$PIN"
           fi
-          if [ -n "$resolved" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ]; then
-            echo "::warning::continuing $resolved, not the pinned $OH_PINNED_CONVERSATION_ID"
+          if [ -n "$resolved" ] && [ "$resolved" != "$PIN" ]; then
+            echo "::warning::continuing $resolved, not the pinned $PIN"
+            # The resolver only hands off when the pinned id is gone (or a human
+            # forced it), so the surviving id becomes the new pin.
+            echo "OH_ADOPTED=$resolved" >> "$GITHUB_ENV"
           fi
+
+      # SELF-HEALING PIN (s2677).  When the resolver had to leave the pinned id
+      # because it is gone (deleted chat / dead sandbox with no resume), the id
+      # it chose becomes the pin for every later cycle.  Without this the
+      # watchdog re-ran discovery on every cycle and could land on a different
+      # chat each time.  Best effort: a failed push must never stop the poll.
+      - name: Persist an adopted pin
+        if: always() && env.OH_ADOPTED != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEW="$OH_ADOPTED"
+          case "$NEW" in
+            *[!0-9a-f-]*) echo "::warning::refusing to persist '$NEW' (not a conversation id)"; exit 0 ;;
+          esac
+          if [ -f .watchdog-pin ] && [ "$(head -1 .watchdog-pin | tr -d '[:space:]')" = "$NEW" ]; then
+            echo "pin already $NEW"
+            exit 0
+          fi
+          printf '%s\n' "$NEW" > .watchdog-pin
+          git config user.name "openhands-watchdog"
+          git config user.email "openhands@all-hands.dev"
+          git add .watchdog-pin
+          git commit -q -m "watchdog: pin -> $NEW (previous pin no longer usable)"
+          git push -q origin HEAD:main && echo "::notice::pinned $NEW"
 
       - name: Report conversation and sandbox status
         env:
