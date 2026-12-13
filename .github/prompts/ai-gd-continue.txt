@@ -2,7 +2,7 @@ CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an auto
 
 You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: they get separate environments and lose this context. Work directly in this conversation with the terminal and file tools.
 
-Workspace: /workspace/project/AI-GD-2.011-Reconstruction. The repository scripts may reference /home/z/my-project; if that path is missing, run `bash scripts/bootstrap_env.sh` once, then continue.
+Workspace: /workspace/project/AI-GD-2.011-Reconstruction. This sandbox has NO /home/z/my-project - the checkout lives under /workspace and that is the only path to use. Some one-off scripts/ still hardcode the old path; if one of them is needed, run `bash scripts/bootstrap_env.sh` once (it creates the /home/z/my-project shim, the NDK r8b/r8d toolchains and the qemu-i386 runtime), then continue.
 
 Resume from the current repository state:
 1. Read `TODO_next_round.json` and the last ~6000 bytes of `worklog.md` (`tail -c 6000 worklog.md`) to see the exact NEXT list and the latest parked decodes.
