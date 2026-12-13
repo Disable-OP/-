@@ -213,8 +213,13 @@ jobs:
           # exists.  A resolver that crashed prints no marker, and its answer is
           # rewritten back to the pin so a half-failed search can never move the
           # watchdog onto an unrelated chat.
-          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$PIN" ] \
-             && ! printf '%s' "$RESOLVE_LOG" | grep -q 'handoff=1'; then
+          # s2731: HARD PIN. A handoff (the resolver leaving the pin for another
+          # chat) is now rewritten back as well, so this workflow can only ever
+          # continue the literal in the env block. If that chat is gone the run
+          # keeps the pin and goes red; a human re-pins by editing the literal.
+          # Drifting onto "the newest chat for this repo" is what made the
+          # watchdog continue a different conversation.
+          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$PIN" ]; then
             echo "::warning::resolver chose $resolved; overriding back to the pinned $PIN"
             grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
             echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV.pin"
