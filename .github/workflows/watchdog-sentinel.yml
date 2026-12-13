@@ -79,14 +79,19 @@ jobs:
               return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
 
           summary = []
-          for wf in ("keep-working-ai-gd.yml", "keep-working.yml", "keep-alive-ping.yml"):
+          for wf in ("keep-working-ai-gd.yml", "keep-working.yml",
+                     "keep-alive-ping.yml", "continue-ai-gd-always.yml"):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
                   summary.append("%s: enabled" % wf)
               except urllib.error.HTTPError as exc:
                   summary.append("%s: enable HTTP %s" % (wf, exc.code))
 
-          for wf in ("keep-working-ai-gd.yml", "keep-working.yml"):
+          # continue-ai-gd-always has its own ~6-minute chain (10-minute job
+          # timeout plus the 300 s chain delay), so it gets a wider stale window.
+          STALE_BY_WF = {"continue-ai-gd-always.yml": 1500}
+          for wf in ("keep-working-ai-gd.yml", "keep-working.yml",
+                     "continue-ai-gd-always.yml"):
               try:
                   _, runs = call("/repos/%s/actions/workflows/%s/runs?per_page=5" % (REPO, wf))
               except urllib.error.HTTPError as exc:
@@ -106,7 +111,7 @@ jobs:
                   continue
               if items:
                   age = age_seconds(items[0]["updated_at"])
-                  if age < STALE:
+                  if age < STALE_BY_WF.get(wf, STALE):
                       summary.append("%s: last run %.0fs ago, waiting for the chain" % (wf, age))
                       continue
               try:

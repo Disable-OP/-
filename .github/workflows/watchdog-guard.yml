@@ -91,35 +91,41 @@ jobs:
               return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
 
           summary = []
-          wf = "keep-working-ai-gd.yml"
-          try:
-              call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
-          except urllib.error.HTTPError as exc:
-              summary.append("%s: enable HTTP %s" % (wf, exc.code))
-
-          try:
-              _, runs = call("/repos/%s/actions/workflows/%s/runs?per_page=5" % (REPO, wf))
-          except urllib.error.HTTPError as exc:
-              summary.append("%s: runs HTTP %s" % (wf, exc.code))
-              runs = {}
-          items = runs.get("workflow_runs") or []
-          # A run is live only if it is also young: a run GitHub lost during an
-          # outage stays status=queued forever with jobs=0 and cannot be
-          # cancelled (409), and counting it as live makes every revive a no-op.
-          fresh_live = [
-              r for r in items
-              if r.get("status") in LIVE and age_seconds(r["created_at"]) < 1800
-          ]
-          if fresh_live:
-              summary.append("%s: chain healthy (run %s %s)" % (wf, fresh_live[0]["id"], fresh_live[0]["status"]))
-          elif items and age_seconds(items[0]["created_at"]) < STALE:
-              summary.append("%s: chain healthy (last run %.0fs ago)" % (wf, age_seconds(items[0]["created_at"])))
-          else:
+          # Both GD watchdogs are revived: keep-working-ai-gd is the 12-minute
+          # poll, continue-ai-gd-always is the 6-minute last-resort chain that
+          # also recreates a dead conversation. A dead chain in either one stops
+          # the conversation from being continued.
+          STALE_BY_WF = {"continue-ai-gd-always.yml": 1500}
+          for wf in ("keep-working-ai-gd.yml", "continue-ai-gd-always.yml"):
               try:
-                  call("/repos/%s/actions/workflows/%s/dispatches" % (REPO, wf), "POST", {"ref": REF})
-                  summary.append("%s: DISPATCHED (chain was dead)" % wf)
+                  call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
               except urllib.error.HTTPError as exc:
-                  summary.append("%s: dispatch HTTP %s" % (wf, exc.code))
+                  summary.append("%s: enable HTTP %s" % (wf, exc.code))
+
+              try:
+                  _, runs = call("/repos/%s/actions/workflows/%s/runs?per_page=5" % (REPO, wf))
+              except urllib.error.HTTPError as exc:
+                  summary.append("%s: runs HTTP %s" % (wf, exc.code))
+                  continue
+              items = runs.get("workflow_runs") or []
+              # A run is live only if it is also young: a run GitHub lost during
+              # an outage stays status=queued forever with jobs=0 and cannot be
+              # cancelled (409), and counting it as live makes every revive a
+              # no-op.
+              fresh_live = [
+                  r for r in items
+                  if r.get("status") in LIVE and age_seconds(r["created_at"]) < 1800
+              ]
+              if fresh_live:
+                  summary.append("%s: chain healthy (run %s %s)" % (wf, fresh_live[0]["id"], fresh_live[0]["status"]))
+              elif items and age_seconds(items[0]["created_at"]) < STALE_BY_WF.get(wf, STALE):
+                  summary.append("%s: chain healthy (last run %.0fs ago)" % (wf, age_seconds(items[0]["created_at"])))
+              else:
+                  try:
+                      call("/repos/%s/actions/workflows/%s/dispatches" % (REPO, wf), "POST", {"ref": REF})
+                      summary.append("%s: DISPATCHED (chain was dead)" % wf)
+                  except urllib.error.HTTPError as exc:
+                      summary.append("%s: dispatch HTTP %s" % (wf, exc.code))
 
           text = "\n".join(summary)
           print(text)
