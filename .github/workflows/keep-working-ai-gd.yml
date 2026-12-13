@@ -169,11 +169,15 @@ jobs:
           OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '0' && '0' || '1' }}
           OH_PREFER_RUNNING: '0'
         run: |
+          # s2695: THE LITERAL IS AUTHORITATIVE. Only an explicit
+          # workflow_dispatch conversation_id may override it. The repository
+          # variable AI_GD_PINNED_CONVERSATION_ID and the .watchdog-pin file are
+          # deliberately NOT consulted any more: a stale variable (or a file
+          # written by an older run) could otherwise silently point the
+          # watchdog at a different chat, which is exactly what happened when
+          # the pin moved to 4253bdcc. To move the watchdog, edit the env
+          # literal above and commit - the change is reviewable in git.
           PIN="$OH_PIN_INPUT"
-          [ -n "$PIN" ] || PIN="$OH_PIN_VAR"
-          if [ -z "$PIN" ] && [ -f .watchdog-pin ]; then
-            PIN=$(head -1 .watchdog-pin | tr -d '[:space:]')
-          fi
           [ -n "$PIN" ] || PIN="$AI_GD_PINNED_CONVERSATION_ID"
           echo "OH_PINNED_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
           echo "[pin] continuing $PIN"
