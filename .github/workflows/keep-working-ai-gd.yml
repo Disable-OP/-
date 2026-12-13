@@ -52,13 +52,15 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   exiting 0 for twelve minutes at a time.  A red keep-working run with
 #   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
 #
-# Conversation target (CONTINUE WHATEVER IS RUNNING, s2675g):
-#   The default is --prefer-running: the resolver follows the conversation whose
-#   execution_status is running (the chat an agent is working in right now),
-#   else the pin while it is live, else the newest live chat for the
-#   repository.  The pin (AI_GD_PINNED_CONVERSATION_ID below) is
-#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and is what a fresh cycle continues
-#   when nothing else is running.
+# Conversation target (ALWAYS THE PIN, s2676c):
+#   The pin (AI_GD_PINNED_CONVERSATION_ID below) is
+#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8 and is AUTHORITATIVE: every cycle
+#   continues it whatever its sandbox status (a PAUSED sandbox is resumable),
+#   and the resolver only hands off when that id is gone entirely.  This is the
+#   reconstruction chat whose sandbox mounts
+#   /workspace/project/AI-GD-2.011-Reconstruction.
+#   Set the repository variable AI_GD_PIN_ALWAYS=0 to restore discovery
+#   (--prefer-running: follow whichever chat for this repository is running).
 #   The resolve step trusts the resolver's answer only when it prints
 #   handoff=1 (it deliberately left the pin) or when a human dispatched an
 #   explicit conversation_id.  handoff=1 covers both a chat that is running
@@ -66,13 +68,12 @@ name: Keep OpenHands conversation working (AI-GD 2.011)
 #   live chat available, so the watchdog can never get stuck prompting a dead
 #   conversation.  A resolver crash prints no marker and is rewritten back to
 #   the pin.
-#   Other modes are still available:
-#     1. an explicit `conversation_id` dispatch input (--force);
-#     2. --always-pinned (repository variable AI_GD_PIN_ALWAYS=1) freezes the
-#        pin even when another chat is running;
+#   Modes:
+#     1. an explicit `conversation_id` dispatch input (--force) for one run;
+#     2. --always-pinned is the DEFAULT (AI_GD_PIN_ALWAYS=0 opts out);
 #     3. --newest (repository variable AI_GD_FOLLOW_NEWEST=1) restores
 #        newest-live-wins, where any chat opened for this repository takes the
-#        watchdog over.
+#        watchdog over.  Both opt-outs are deliberate escapes, not defaults.
 #
 #   Discovery is fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
 #   conversation id, and keep_working_cloud.py skips it when looking for a
@@ -106,7 +107,8 @@ concurrency:
 # The conversation this watchdog must always continue.  It is a literal on
 # purpose: the repository variable AI_GD_CONVERSATION_ID was pointed at another
 # chat at least once, and the watchdog then followed that chat instead of this
-# one.  Dispatch an explicit conversation_id to override a single run; edit this
+# one.  It is also the ONLY target by default (--always-pinned, s2676c).
+# Dispatch an explicit conversation_id to override a single run; edit this
 # literal to move the watchdog permanently.
 env:
   AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
@@ -123,9 +125,10 @@ jobs:
       - name: Check out the watchdog
         uses: actions/checkout@v4
 
-      # Newest live chat wins (the pin is the fallback), so the watchdog follows
-      # whichever conversation for this repository is actually in use.  An
-      # explicit dispatch input pins that run via --force.
+      # ALWAYS THE PIN (s2676c).  --always-pinned keeps the pinned conversation
+      # for as long as it exists, so the watchdog cannot drift onto another
+      # chat that happens to be running for this repository.  An explicit
+      # dispatch input still pins that one run via --force.
       - name: Resolve the conversation to continue
         id: resolve
         env:
@@ -143,12 +146,12 @@ jobs:
           # Set the repository variable AI_GD_FOLLOW_NEWEST=1 to get that
           # behaviour back; the pin is authoritative otherwise.
           OH_NEWEST: ${{ vars.AI_GD_FOLLOW_NEWEST == '1' && '1' || '0' }}
-          # CONTINUE-WHATEVER-IS-RUNNING (s2675f).  Discovery is the default:
-          # the resolver follows the conversation whose execution_status is
-          # running, else the pin while it is live, else the newest live chat.
-          # Set the repository variable AI_GD_PIN_ALWAYS=1 to freeze the pin.
-          OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '1' && '1' || '0' }}
-          OH_PREFER_RUNNING: '1'
+          # ALWAYS THE PIN (s2676c).  --always-pinned keeps the pinned chat
+          # while it exists (PAUSED is resumable) and only hands off when the id
+          # is gone.  Set the repository variable AI_GD_PIN_ALWAYS=0 to restore
+          # discovery.
+          OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '0' && '0' || '1' }}
+          OH_PREFER_RUNNING: '0'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
