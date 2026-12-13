@@ -374,3 +374,28 @@ jobs:
             cat /tmp/ping.out 2>/dev/null || true
             echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
           fi
+
+      # Same reasoning as the ping above: the sentinel is the only thing that
+      # revives a dead chain, so its own schedule must not be the single point
+      # of failure.  One cheap dispatch per cycle keeps the safety net honest.
+      - name: Dispatch the sentinel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/sentinel.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/watchdog-sentinel.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "sentinel dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/sentinel.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the sentinel (HTTP $code)"
+          fi
