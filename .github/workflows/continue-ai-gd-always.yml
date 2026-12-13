@@ -85,8 +85,10 @@ jobs:
 
           KEY="$OPENHANDS_API_KEY"
           BASE="$API_BASE"
-          PIN="$(head -1 .watchdog-pin 2>/dev/null | tr -d '[:space:]')"
-          [ -n "$PIN" ] || PIN="$PIN_LITERAL"
+          # s2731: the literal is the only pin. .watchdog-pin was a second,
+          # invisible source that could silently point this workflow at a
+          # different chat; it is no longer read.
+          PIN="$PIN_LITERAL"
           if [ -f .github/prompts/ai-gd-continue.txt ]; then
             PROMPT="$(cat .github/prompts/ai-gd-continue.txt)"
           else
@@ -238,38 +240,20 @@ jobs:
             exit 0
           fi
 
-          echo "::warning::pin $PIN is unusable; creating a replacement conversation"
-          BODY=$(python3 -c 'import json,sys; print(json.dumps({
-            "initial_user_msg": sys.argv[1],
-            "selected_repository": sys.argv[2],
-            "selected_branch": "main",
-            "git_provider": "github"}))' "$PROMPT" "$TARGET_REPO")
-          CS=$(api -o /tmp/create.json -w '%{http_code}' -X POST \
-            -d "$BODY" "$BASE/api/v1/app-conversations") || CS=000
-          echo "create conversation: HTTP $CS"
-          head -c 600 /tmp/create.json 2>/dev/null || true
-          echo
-          NEW=$(python3 - <<'PY'
-          import json
-          try:
-              d = json.load(open('/tmp/create.json'))
-          except Exception:
-              d = {}
-          for k in ('id', 'conversation_id'):
-              v = d.get(k) if isinstance(d, dict) else None
-              if v:
-                  print(str(v).replace('-', ''))
-                  break
-          PY
-          )
-          if [ -z "$NEW" ]; then
-            echo "::error::could not create a replacement conversation (see body above)"
-            exit 0
-          fi
-          echo "::notice::new conversation $NEW"
-          printf '%s\n' "$NEW" > .watchdog-pin
-          rm -f .watchdog-gone-since
-          commit_state "pin -> $NEW (previous pin unusable)"
+          # s2731: NEVER create a replacement conversation. A new chat is a new
+          # sandbox with none of this context, and creating one is how this
+          # watchdog used to end up "continuing" a different conversation. A pin
+          # that has been gone for the full grace period is a human decision:
+          # fail the run so the guard and the sentinel escalate.
+          echo "::error::pin $PIN is unusable after ${GONE_AFTER_SECONDS}s; NOT creating a replacement conversation"
+          {
+            echo "### Watchdog pin unusable"
+            echo ""
+            echo "Pin \`$PIN\` did not answer for ${GONE_AFTER_SECONDS}s."
+            echo "Re-pin by editing PIN_LITERAL in .github/workflows/continue-ai-gd-always.yml,"
+            echo "or dispatch with an explicit conversation_id."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
   chain:
     needs: continue
