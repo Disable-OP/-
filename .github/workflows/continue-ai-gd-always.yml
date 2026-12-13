@@ -205,11 +205,30 @@ jobs:
           print(c.get('execution_status') or '-')
           print(c.get('sandbox_id') or '-')
           print(c.get('updated_at') or '')
+          print(c.get('selected_repository') or '-')
           PY
             EXEC=$(sed -n 1p /tmp/conv.txt)
             SANDBOX=$(sed -n 2p /tmp/conv.txt)
             UPD=$(sed -n 3p /tmp/conv.txt)
-            echo "execution_status=$EXEC sandbox=$SANDBOX updated_at=$UPD"
+            REPO=$(sed -n 4p /tmp/conv.txt)
+            echo "execution_status=$EXEC sandbox=$SANDBOX updated_at=$UPD repo=$REPO"
+            # Repo guard: the pin must keep driving TARGET_REPO. A conversation
+            # attached to another repository (or to none) is the exact failure
+            # this file was written to prevent, so say so loudly in the run
+            # summary instead of discovering it by reading the agent's worklog.
+            if [ "$REPO" != "$TARGET_REPO" ]; then
+              echo "::error::pin $PIN is attached to '$REPO', expected '$TARGET_REPO' - this run is NOT continuing the intended project"
+              {
+                echo "### Watchdog pin mismatch"
+                echo ""
+                echo "| field | value |"
+                echo "| --- | --- |"
+                echo "| pin | \`$PIN\` |"
+                echo "| selected_repository | \`$REPO\` |"
+                echo "| expected | \`$TARGET_REPO\` |"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             handle_alive "$EXEC" "$SANDBOX" "$UPD" && exit 0
           elif [ "$CODE" = "404" ]; then
             gone_or_wait "404 on pin $PIN" && exit 0
