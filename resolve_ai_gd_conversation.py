@@ -111,6 +111,21 @@ def first_live(base, key, cands):
     return None
 
 
+def first_running(base, key, cands):
+    """The conversation an agent is executing in right now, newest first.
+
+    A fresh session is often started for the same repository while its
+    predecessor stays PAUSED but resumable.  Following the RUNNING one keeps the
+    watchdog on the chat that is actually being worked in; when nothing is
+    running it falls back to the normal live/pinned rules.
+    """
+    for it in cands:
+        conv = get_conv(base, key, it.get("id"))
+        if conv and str(conv.get("execution_status") or "").lower() == "running":
+            return conv
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -120,6 +135,9 @@ def main():
     ap.add_argument("--api-key-env", default="OPENHANDS_API_KEY")
     ap.add_argument("--github-env", default=os.environ.get("GITHUB_ENV", ""))
     ap.add_argument("--force", action="store_true", help="use --pinned unconditionally")
+    ap.add_argument("--prefer-running", action="store_true",
+                    help="follow the conversation with execution_status=running, "
+                         "else the pinned/live rules")
     ap.add_argument("--pin-first", action="store_true",
                     help="keep the pin while it is live (old behaviour)")
     ap.add_argument("--newest", action="store_true",
@@ -180,12 +198,18 @@ def main():
                 else:
                     reason = "pin-first: pinned is not live and no live chat; keeping the pin"
         else:
-            found = first_live(args.api_base, key, cands)
+            found = (first_running(args.api_base, key, cands)
+                     if args.prefer_running else None)
+            running_pick = found is not None
+            found = found or first_live(args.api_base, key, cands)
             if found:
                 choice = dash(found.get("id"))
                 same = bool(pinned) and norm(choice) == norm(pinned)
                 if same:
                     reason = "newest live chat is the pin"
+                elif running_pick:
+                    reason = (f"running chat (pin {pinned} is not running)"
+                              if pinned else "running chat")
                 elif pinned:
                     reason = f"newest live chat (pin {pinned} is not the newest)"
                 else:

@@ -145,8 +145,12 @@ jobs:
           # Set the repository variable AI_GD_FOLLOW_NEWEST=1 to get that
           # behaviour back; the pin is authoritative otherwise.
           OH_NEWEST: ${{ vars.AI_GD_FOLLOW_NEWEST == '1' && '1' || '0' }}
-          # Legacy escape hatch: AI_GD_ALLOW_DISCOVERY=1 keeps newest-live-wins.
-          OH_ALWAYS_PINNED: ${{ vars.AI_GD_ALLOW_DISCOVERY == '1' && '0' || '1' }}
+          # CONTINUE-WHATEVER-IS-RUNNING (s2675f).  Discovery is the default:
+          # the resolver follows the conversation whose execution_status is
+          # running, else the pin while it is live, else the newest live chat.
+          # Set the repository variable AI_GD_PIN_ALWAYS=1 to freeze the pin.
+          OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '1' && '1' || '0' }}
+          OH_PREFER_RUNNING: '1'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
@@ -158,23 +162,28 @@ jobs:
           [ "$OH_ALWAYS_PINNED" = "1" ] && AP="--always-pinned"
           NW=""
           [ "$OH_NEWEST" = "1" ] && NW="--newest"
-          python3 resolve_ai_gd_conversation.py \
+          PR=""
+          [ "$OH_PREFER_RUNNING" = "1" ] && PR="--prefer-running"
+          RESOLVE_LOG=$(python3 resolve_ai_gd_conversation.py \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --pinned "$OH_PINNED_CONVERSATION_ID" \
             --avoid "$OH_AVOID_CONVERSATION_IDS" \
-            $FORCE $AP $NW || true
+            $FORCE $AP $NW $PR 2>&1) || true
+          printf '%s\n' "$RESOLVE_LOG"
           # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
           # for the case where it crashed before writing anything.
           grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
             || echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV"
           resolved=$(grep -m1 '^OH_CONVERSATION_ID=' "$GITHUB_ENV" | cut -d= -f2-)
-          # HARD PIN (s2669l).  This watchdog exists to continue exactly ONE
-          # conversation.  The resolver may only pick something else when a
-          # human dispatched an explicit conversation_id (OH_FORCE_PIN), so any
-          # other answer - a newer chat for the same repository, a stale
-          # repository variable, a half-failed search - is rewritten back to the
-          # pin before the poll step can see it.
-          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ]; then
+          # PIN GUARD (s2669l, relaxed in s2675f).  The resolver may only
+          # leave the pin when (a) a human dispatched an explicit
+          # conversation_id (OH_FORCE_PIN), or (b) it picked a chat whose
+          # execution_status is running - i.e. the chat an agent is working in
+          # right now, which is exactly what "always continue" means across
+          # sessions.  Any other answer (a stale repository variable, a
+          # half-failed search) is rewritten back to the pin.
+          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$OH_PINNED_CONVERSATION_ID" ] \
+             && ! printf '%s' "$RESOLVE_LOG" | grep -q 'running chat'; then
             echo "::warning::resolver chose $resolved; overriding back to the pinned $OH_PINNED_CONVERSATION_ID"
             grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
             echo "OH_CONVERSATION_ID=$OH_PINNED_CONVERSATION_ID" >> "$GITHUB_ENV.pin"
