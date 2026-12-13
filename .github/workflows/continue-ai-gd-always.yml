@@ -71,13 +71,16 @@ jobs:
 
       - name: continue (or, after 20 minutes of failures, recreate) the conversation
         env:
-          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
           FORCE: ${{ inputs.force }}
         run: |
           set -u
+          # A missing key used to exit 0, so the watchdog "succeeded" forever
+          # while never continuing anything. Fail loudly instead: the sentinel
+          # and the guard only act on a run that is red.
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
-            echo "::warning::OPENHANDS_API_KEY is not set; nothing to do"
-            exit 0
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable); the conversation cannot be continued"
+            exit 1
           fi
 
           KEY="$OPENHANDS_API_KEY"
