@@ -101,7 +101,7 @@ jobs:
           # chat is continued within one cycle instead of the old one forever.
           # Any resolver failure keeps the literal, so the pin can never go empty.
           if [ -z "${FORCE:-}" ] && [ -f resolve_ai_gd_conversation.py ]; then
-            RESOLVED=$(GITHUB_ENV=/tmp/.gh_env python3 resolve_ai_gd_conversation.py                          --repo "${GITHUB_REPOSITORY}" --pinned "$PIN" 2>/dev/null                        | tail -1 | tr -d '[:space:]') || RESOLVED=""
+            RESOLVED=$(GITHUB_ENV=/tmp/.gh_env python3 resolve_ai_gd_conversation.py                          --repo "${TARGET_REPO}" --pinned "$PIN" 2>/dev/null                        | tail -1 | tr -d '[:space:]') || RESOLVED=""
             if printf '%s' "$RESOLVED" | grep -Eq '^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'; then
               if [ "$RESOLVED" != "$PIN" ]; then
                 echo "::notice::resolver handed off $PIN -> $RESOLVED (newest live chat for this repo)"
