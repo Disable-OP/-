@@ -1,0 +1,171 @@
+# AI-GD supervisor — keeps the pinned continuation running without depending on
+# GitHub's scheduler.
+#
+# This repository already runs five AI-GD watchdogs:
+#   keep-working-ai-gd.yml     12-minute poll + sandbox touch + chain (the one
+#                              that actually continues the conversation)
+#   always-continue-ai-gd.yml  last-resort continuation
+#   continue-ai-gd-backup.yml  chainless backup on odd cron offsets
+#   watchdog-guard.yml         workflow_run-driven revive of the chain
+#   watchdog-sentinel.yml      cron-driven revive of the chain
+#   pin-guard.yml              rewrites .watchdog-pin and re-dispatches
+#   conversation-liveness.yml  resumes a PAUSED sandbox
+#
+# This file adds the two things none of them can do:
+#
+#   1. RE-ENABLE.  GitHub disables every `schedule` workflow in a repository
+#      that has had no pushes for 60 days, and a disabled workflow cannot run
+#      itself back to life.  This job calls the enable endpoint for each AI-GD
+#      workflow on every push and every cycle, so a disable is undone the next
+#      time anything runs.
+#
+#   2. EVENT-DRIVEN KICK.  A push (including a commit from the agent itself)
+#      immediately dispatches the watchdog instead of waiting for the next
+#      cron slot, which GitHub throttles under load.
+#
+# It NEVER posts a prompt and NEVER creates a conversation.  Prompting and its
+# cooldown live only in keep-working-ai-gd.yml, so this file cannot make the
+# chat be prompted twice.
+#
+# Required repository secret: OPENHANDS_API_KEY (same one the watchdogs use).
+
+name: AI-GD supervisor (enable + revive)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+concurrency:
+  group: ai-gd-supervisor
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  # The conversation this repository must always continue.  Same literal as
+  # keep-working-ai-gd.yml and pin-guard.yml — edit all three together.
+  AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  WATCHDOG_WORKFLOW: keep-working-ai-gd.yml
+  STALE_MINUTES: "15"
+
+jobs:
+  supervise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Enable the AI-GD workflows and revive the watchdog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_API: https://app.all-hands.dev
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, urllib.error, urllib.request
+
+          TOKEN = os.environ["GH_TOKEN"]
+          REPO = os.environ["REPO"]
+          OH_KEY = os.environ.get("OPENHANDS_API_KEY", "")
+          OH_API = os.environ["OH_API"]
+          PIN = os.environ["AI_GD_PINNED_CONVERSATION_ID"]
+          WATCHDOG = os.environ["WATCHDOG_WORKFLOW"]
+          STALE = int(os.environ["STALE_MINUTES"]) * 60
+          GH = "https://api.github.com"
+          LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
+
+          WATCHDOGS = [
+              "keep-working-ai-gd.yml",
+              "always-continue-ai-gd.yml",
+              "continue-ai-gd-always.yml",
+              "continue-ai-gd-backup.yml",
+              "watchdog-guard.yml",
+              "watchdog-sentinel.yml",
+              "pin-guard.yml",
+              "conversation-liveness.yml",
+          ]
+
+          def call(url, method="GET", body=None, headers=None, timeout=30):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(
+                  url, method=method, data=data,
+                  headers={"Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json",
+                           "Authorization": "Bearer " + TOKEN,
+                           "X-GitHub-Api-Version": "2022-11-28",
+                           **(headers or {})})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      raw = r.read()
+                      return r.status, (json.loads(raw) if raw else {})
+              except urllib.error.HTTPError as exc:
+                  return exc.code, {"error": exc.read()[:200].decode("utf-8", "replace")}
+              except Exception as exc:  # transport: never fail the job on this
+                  return 0, {"error": f"{type(exc).__name__}: {exc}"}
+
+          def now():
+              return datetime.datetime.now(datetime.timezone.utc)
+
+          def age(iso):
+              try:
+                  t = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+              except Exception:
+                  return None
+              if t.tzinfo is None:
+                  t = t.replace(tzinfo=datetime.timezone.utc)
+              return (now() - t).total_seconds()
+
+          # ---- 1. re-enable anything GitHub switched off -------------------
+          for wf in WATCHDOGS:
+              status, _ = call(f"{GH}/repos/{REPO}/actions/workflows/{wf}/enable",
+                               method="PUT")
+              print(f"[enable] {wf}: {status}")
+
+          # ---- 2. is the watchdog chain alive? -----------------------------
+          status, body = call(
+              f"{GH}/repos/{REPO}/actions/workflows/{WATCHDOG}/runs?per_page=5")
+          runs = body.get("workflow_runs", []) if isinstance(body, dict) else []
+          in_flight = any(r.get("status") in LIVE for r in runs)
+          last_age = age(runs[0]["created_at"]) if runs else None
+          print(f"[chain] in_flight={in_flight} last_run_age={last_age}")
+
+          # ---- 3. is the conversation actually being worked on? ------------
+          conv_state, conv_age = "unknown", None
+          if OH_KEY:
+              status, body = call(f"{OH_API}/api/v1/app-conversations?ids={PIN}",
+                                  headers={"Authorization": "Bearer " + OH_KEY})
+              item = body[0] if isinstance(body, list) and body else None
+              if isinstance(item, dict):
+                  conv_state = item.get("execution_status") or "unknown"
+                  conv_age = age(item.get("updated_at") or "")
+              elif status == 404:
+                  conv_state = "MISSING"
+              print(f"[conversation] {PIN} state={conv_state} age={conv_age}")
+          else:
+              print("[conversation] OPENHANDS_API_KEY is not set — skipping")
+
+          need = (not in_flight) and (
+              last_age is None or last_age > STALE
+              or conv_state not in ("running", "MISSING")
+              or (conv_age is not None and conv_age > STALE))
+          if conv_state == "MISSING":
+              # Only keep-working-ai-gd.yml / pin-guard.yml may decide what a
+              # missing conversation means; never dispatch a fresh prompt here.
+              print("[skip] pinned conversation is MISSING — leaving it to the watchdogs")
+
+          if need:
+              status, body = call(
+                  f"{GH}/repos/{REPO}/actions/workflows/{WATCHDOG}/dispatches",
+                  method="POST",
+                  body={"ref": "main",
+                        "inputs": {"duration": "600"}})
+              print(f"[dispatch] {WATCHDOG}: {status} {body}")
+              if status not in (204, 201):
+                  raise SystemExit(f"dispatch failed: {status} {body}")
+          else:
+              print("[ok] the chain is healthy — nothing to do")
+          PY
