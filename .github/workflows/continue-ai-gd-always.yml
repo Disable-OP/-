@@ -23,6 +23,12 @@ name: continue-ai-gd-always
 #
 #   * The pin is authoritative.  It is never changed except by the 20-minute 404
 #     path, and a manual dispatch with `force` bypasses the cooldown only.
+#     s2750: PIN_LITERAL is now the *fallback*, not the only source.  Unless
+#     `force` is set, resolve_ai_gd_conversation.py picks the newest live
+#     conversation for this repository and hands off from a pin that is dead or
+#     idle, so a new chat for this repo is continued within one cycle instead of
+#     an old one forever.  Any resolver error keeps PIN_LITERAL, so the target
+#     can never become empty.
 #
 #   * The chain job always dispatches a replacement run unless cancelled, but it
 #     sleeps CHAIN_DELAY_SECONDS first so the cadence is minutes, not seconds.
@@ -89,6 +95,20 @@ jobs:
           # invisible source that could silently point this workflow at a
           # different chat; it is no longer read.
           PIN="$PIN_LITERAL"
+          # s2750: follow the chat the user is actually in. resolve_ai_gd_conversation.py
+          # returns the newest conversation for this repository whose sandbox is
+          # live and hands off from a pin that is dead or idle, so a brand-new
+          # chat is continued within one cycle instead of the old one forever.
+          # Any resolver failure keeps the literal, so the pin can never go empty.
+          if [ -z "${FORCE:-}" ] && [ -f resolve_ai_gd_conversation.py ]; then
+            RESOLVED=$(GITHUB_ENV=/tmp/.gh_env python3 resolve_ai_gd_conversation.py                          --repo "${GITHUB_REPOSITORY}" --pinned "$PIN" 2>/dev/null                        | tail -1 | tr -d '[:space:]') || RESOLVED=""
+            if printf '%s' "$RESOLVED" | grep -Eq '^([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'; then
+              if [ "$RESOLVED" != "$PIN" ]; then
+                echo "::notice::resolver handed off $PIN -> $RESOLVED (newest live chat for this repo)"
+              fi
+              PIN="$RESOLVED"
+            fi
+          fi
           if [ -f .github/prompts/ai-gd-continue.txt ]; then
             PROMPT="$(cat .github/prompts/ai-gd-continue.txt)"
           else
