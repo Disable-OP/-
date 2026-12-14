@@ -65,6 +65,10 @@ env:
   COOLDOWN_SECONDS: "180"
   IDLE_SECONDS: "20"
   CHAIN_DELAY_SECONDS: "240"
+  # Consecutive 404/410 answers from resume/send-message before the run goes red.
+  # 6 cycles at POLL_SECONDS=10 is ~60 s, long enough to ride out a runtime-api
+  # blip, short enough that the guard/sentinel see a real death quickly.
+  DEAD_AFTER_CYCLES: "6"
 
 jobs:
   continue:
@@ -96,6 +100,7 @@ jobs:
           TOUCH_EVERY = float(os.environ.get("TOUCH_EVERY_SECONDS", "300"))
           COOLDOWN = float(os.environ.get("COOLDOWN_SECONDS", "180"))
           IDLE = float(os.environ.get("IDLE_SECONDS", "20"))
+          DEAD_AFTER = int(os.environ.get("DEAD_AFTER_CYCLES", "6"))
           FORCE = (os.environ.get("FORCE") or "").lower() in ("1", "true", "yes")
 
           try:
@@ -174,6 +179,21 @@ jobs:
               if sandbox_status.upper() != "RUNNING":
                   rc, rb = api(f"/api/v1/sandboxes/{sandbox_id}/resume", method="POST")
                   print(f"resume sandbox: HTTP {rc}")
+                  # A resume that 404s means the sandbox was reaped and cannot be
+                  # brought back: send-message can never succeed against it.  Keep
+                  # polling for a few cycles (runtime-api is eventually
+                  # consistent), then go red so watchdog-guard/sentinel act
+                  # instead of this run staying green over a dead chat.
+                  if rc in (404, 410):
+                      state["dead"] += 1
+                      print(f"::warning::sandbox {sandbox_id} resume returned HTTP {rc} "
+                            f"({state['dead']} consecutive)")
+                      if state["dead"] >= DEAD_AFTER:
+                          print(f"::error::sandbox {sandbox_id} is gone; pinned chat {PIN} "
+                                f"cannot be continued without a new sandbox")
+                          return 1
+                  elif rc < 300 or rc == 0:
+                      state["dead"] = 0
 
               now = time.time()
               session_key = conv.get("session_api_key") or ""
@@ -206,10 +226,19 @@ jobs:
               print(f"send continuation: HTTP {rc} {str(rb)[:200]}")
               if 200 <= rc < 300:
                   state["prompted"] = now
+                  state["dead"] = 0
+              elif rc in (404, 410):
+                  state["dead"] += 1
+                  print(f"::warning::send-message returned HTTP {rc} "
+                        f"({state['dead']} consecutive)")
+                  if state["dead"] >= DEAD_AFTER:
+                      print(f"::error::pinned chat {PIN} refuses messages (HTTP {rc}); "
+                            f"the conversation or its sandbox is gone")
+                      return 1
               return 0
 
 
-          state = {"touched": 0.0, "prompted": 0.0}
+          state = {"touched": 0.0, "prompted": 0.0, "dead": 0}
           deadline = time.time() + DURATION
           while time.time() < deadline:
               rc = one_cycle(state)
@@ -253,3 +282,4 @@ jobs:
             sleep 15
           done
           [ "$code" = "204" ] || { cat /tmp/dispatch.out 2>/dev/null || true; exit 1; }
+
