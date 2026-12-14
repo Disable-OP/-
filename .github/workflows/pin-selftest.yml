@@ -1,0 +1,175 @@
+# Pin self-test — asserts that this repository still continues ONE known chat.
+#
+# The AI-GD watchdog family (nine workflows) all continue the conversation in
+# PIN_LITERAL.  They are good at *keeping* that chat alive; none of them proves
+# that the pin still points where it should.  Two silent drifts are possible:
+#
+#   1. the pinned conversation is gone, or it now belongs to another
+#      repository (a chat can be re-used, and discovery can hand back a chat
+#      opened for a different project);
+#   2. somebody edits one of the watchdogs and pastes a different id, so one
+#      workflow continues another chat while the rest continue this one.
+#
+# This workflow answers both, and does nothing else:
+#   * it NEVER posts a prompt, never sends a keepalive touch, never creates a
+#     conversation and never edits the pin, so it cannot double-prompt and
+#     cannot move the pin by accident;
+#   * it reads the OpenHands API once per run and fails the job when the pin
+#     does not resolve to a live conversation for TARGET_REPO;
+#   * it greps every AI-GD workflow for the literal and fails when one of them
+#     lost it.
+#
+# Required repository secret: OPENHANDS_API_KEY (the same one the watchdogs
+# use).  When the key expires this job goes red with HTTP 401 — that is the
+# intended early warning, because the watchdogs stop prompting at the same
+# moment.
+
+name: Pin self-test (assert THIS conversation, never prompt)
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/pin-selftest.yml"
+
+concurrency:
+  group: pin-selftest
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The conversation every AI-GD watchdog must continue.  Same literal as
+  # keep-working-ai-gd.yml, ai-gd-supervisor.yml, pin-guard.yml and the rest.
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  # The other chat that shares this repository.  It is fenced out of discovery
+  # everywhere, so seeing it in an AVOID list is expected and not a drift.
+  AVOID_ID: 859c4dbe3c074c438c84d22ab519cf9c
+  API_BASE: https://app.all-hands.dev
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the watchdog repository
+        uses: actions/checkout@v4
+
+      - name: Assert the pin and every AI-GD workflow
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, re, sys, urllib.error, urllib.request
+
+          PIN = os.environ["PIN_LITERAL"]
+          REPO = os.environ["TARGET_REPO"]
+          AVOID = os.environ.get("AVOID_ID", "")
+          KEY = os.environ.get("OPENHANDS_API_KEY", "").strip()
+          BASE = os.environ["API_BASE"].rstrip("/")
+          norm = lambda s: re.sub(r"[^0-9a-f]", "", (s or "").lower())
+
+          # The workflows that are supposed to carry the literal.  Listed
+          # explicitly: a new watchdog has to be added here on purpose, and a
+          # rename shows up as a missing file instead of being skipped.
+          AI_GD_WORKFLOWS = [
+              "keep-working-ai-gd.yml",
+              "always-continue-ai-gd.yml",
+              "continue-ai-gd-always.yml",
+              "continue-ai-gd-backup.yml",
+              "conversation-liveness.yml",
+              "keep-alive-ping.yml",
+              "ai-gd-supervisor.yml",
+              "pin-guard.yml",
+              "pin-selftest.yml",
+          ]
+
+          problems = []
+          rows = []
+
+          # ---- 1. every AI-GD workflow still carries the literal -------------
+          wf_dir = ".github/workflows"
+          for name in AI_GD_WORKFLOWS:
+              path = os.path.join(wf_dir, name)
+              if not os.path.isfile(path):
+                  problems.append(f"{name}: missing (renamed or deleted)")
+                  rows.append((name, "MISSING", "-"))
+                  continue
+              text = open(path, encoding="utf-8", errors="replace").read()
+              ids = {norm(x) for x in re.findall(
+                  r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                  r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", text)}
+              ids |= {norm(x) for x in re.findall(r"\b[0-9a-f]{32}\b", text)}
+              ids.discard("")
+              foreign = sorted(i for i in ids if i not in (norm(PIN), norm(AVOID)))
+              if norm(PIN) not in ids:
+                  problems.append(f"{name}: does not contain the pin {PIN}")
+              if foreign:
+                  # A different conversation id in a watchdog is exactly the
+                  # drift this job exists to catch.
+                  problems.append(f"{name}: carries foreign conversation id(s) {foreign}")
+              rows.append((name, "ok" if norm(PIN) in ids and not foreign else "DRIFT",
+                           ",".join(foreign) or "-"))
+
+          # ---- 2. the pin resolves to a live chat for TARGET_REPO ------------
+          api_state = "skipped (no OPENHANDS_API_KEY)"
+          if KEY:
+              def call(path):
+                  req = urllib.request.Request(
+                      BASE + path,
+                      headers={"Authorization": "Bearer " + KEY,
+                               "Accept": "application/json"})
+                  with urllib.request.urlopen(req, timeout=45) as resp:
+                      return json.load(resp)
+
+              try:
+                  found = call("/api/v1/app-conversations?ids=" + PIN)
+              except urllib.error.HTTPError as exc:
+                  problems.append(f"API HTTP {exc.code} for the pin "
+                                  f"(expired OPENHANDS_API_KEY?)")
+                  found = []
+              except Exception as exc:  # noqa: BLE001 - report, do not crash
+                  problems.append(f"API error: {exc}")
+                  found = []
+
+              match = None
+              for item in found or []:
+                  if norm(item.get("id")) == norm(PIN):
+                      match = item
+                      break
+              if KEY and match is None:
+                  problems.append(f"{PIN} does not resolve (deleted chat?)")
+              elif match is not None:
+                  repo = match.get("selected_repository")
+                  sandbox = match.get("sandbox_status")
+                  exec_status = match.get("execution_status")
+                  api_state = f"{repo} / sandbox={sandbox} / exec={exec_status}"
+                  if repo != REPO:
+                      problems.append(f"pin belongs to {repo!r}, expected {REPO!r}")
+                  if sandbox in (None, "", "MISSING"):
+                      problems.append(f"pin sandbox is {sandbox!r} - cannot be resumed")
+
+          # ---- 3. report ------------------------------------------------------
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          lines = ["## Pin self-test", "",
+                   f"- pin: `{PIN}`",
+                   f"- expected repository: `{REPO}`",
+                   f"- API: {api_state}", "",
+                   "| workflow | pin | foreign ids |", "|---|---|---|"]
+          lines += [f"| `{n}` | {s} | {f} |" for n, s, f in rows]
+          lines += ["", "**PROBLEMS**" if problems else "**all checks passed**"]
+          lines += [f"- {p}" for p in problems]
+          text = "\n".join(lines)
+          print(text)
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(text + "\n")
+          for p in problems:
+              print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          PY
