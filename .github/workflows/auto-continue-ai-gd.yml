@@ -1,0 +1,163 @@
+# Auto-continue the Geometry Dash 2.011 reconstruction conversation.
+#
+# WHY THIS EXISTS
+# The other watchdogs in this repo are PINNED: they read one conversation id out
+# of an env literal and prompt it forever. That works until the user opens a new
+# chat for the repository - the new chat then never gets continued, and the old
+# one keeps being prompted. This workflow removes the hand-edited pin from the
+# critical path:
+#
+#   1. resolve_ai_gd_conversation.py picks the newest LIVE conversation for
+#      TARGET_REPO (falling back to the literal pin when nothing is live), so a
+#      brand-new chat is followed within one cycle with no commit.
+#   2. keep_working_cloud.py --prefer-newest then resumes the sandbox, touches
+#      it so it is not reaped, and posts the continuation prompt to that same
+#      conversation when the agent has stopped.
+#   3. The chain job re-enables this workflow and re-dispatches it, so the loop
+#      survives GitHub's 60-day schedule suspension and the 12-minute job cap.
+#
+# Hard rules, inherited from the pinned watchdogs and NOT to be relaxed:
+#   * Never create a conversation or a sandbox. If the target is gone we keep
+#     prompting the pin and go red; watchdog-guard/sentinel handle a real death.
+#   * Never prompt a conversation whose execution_status is running - that
+#     queues a duplicate turn.
+#   * --min-prompt-interval keeps duplicate prompts out even when several
+#     watchdogs fire at once.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+
+name: auto-continue-ai-gd
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_pin:
+        description: Use PIN_LITERAL even if a newer live chat exists
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/10 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/auto-continue-ai-gd.yml"
+      - ".github/prompts/ai-gd-continue.txt"
+
+concurrency:
+  group: auto-continue-ai-gd
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  RUN_SECONDS: "600"
+  MIN_PROMPT_INTERVAL: "240"
+  CHAIN_DELAY_SECONDS: "180"
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: resolve the conversation to continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE_PIN: ${{ inputs.force_pin }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          : > /tmp/pin.env
+          if [ "${FORCE_PIN:-false}" = "true" ]; then
+            python3 resolve_ai_gd_conversation.py \
+              --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" --force \
+              --github-env /tmp/pin.env
+          else
+            python3 resolve_ai_gd_conversation.py \
+              --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" \
+              --github-env /tmp/pin.env
+          fi
+          cat /tmp/pin.env >> "$GITHUB_ENV"
+          echo "continuing ${OH_CONVERSATION_ID:-$PIN_LITERAL}"
+
+      - name: continue it
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          CONV="${OH_CONVERSATION_ID:-$PIN_LITERAL}"
+          python3 keep_working_cloud.py \
+            --base-url "$API_BASE" \
+            --conversation-id "$CONV" \
+            --repo "$TARGET_REPO" \
+            --prefer-newest \
+            --discover \
+            --discover-wait 120 \
+            --duration "$RUN_SECONDS" \
+            --poll-seconds 10 \
+            --idle-seconds 20 \
+            --min-prompt-interval "$MIN_PROMPT_INTERVAL" \
+            --prompt-file .github/prompts/ai-gd-continue.txt
+
+      - name: record the conversation actually continued
+        if: always()
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          CONV="${OH_CONVERSATION_ID:-$PIN_LITERAL}"
+          [ -n "$CONV" ] || exit 0
+          printf '%s\n' "$CONV" > .watchdog-pin
+          git config user.name "watchdog"
+          git config user.email "watchdog@users.noreply.github.com"
+          if git diff --quiet -- .watchdog-pin; then
+            echo "pin unchanged ($CONV)"
+          else
+            git add .watchdog-pin
+            git commit -q -m "watchdog: auto-continue is following $CONV"
+            git push -q origin HEAD:main || echo "::warning::pin push failed"
+          fi
+
+  chain:
+    needs: continue
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/auto-continue-ai-gd.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: space the next cycle, then dispatch it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-180}"
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/auto-continue-ai-gd.yml/dispatches" \
+              -d '{"ref":"main"}') || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          [ "$code" = "204" ] || { cat /tmp/dispatch.out 2>/dev/null || true; exit 1; }
