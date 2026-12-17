@@ -1,0 +1,169 @@
+# RETIRED s3770w: duplicate AI-GD continuation chain.
+# auto-continue-ai-gd.yml is the single chain now (resolver --prefer-running,
+# keep_working_cloud.py --discover, self-chaining). Kept here for reference;
+# GitHub only runs files under .github/workflows/.
+name: AI-GD backup continuation (pinned chat)
+
+on:
+  schedule:
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Post even if the conversation was updated recently"
+        required: false
+        default: "false"
+
+concurrency:
+  group: ai-gd-backup
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  TOUCH_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  IDLE_SECONDS: "600"
+  DURATION_SECONDS: "240"
+  POLL_SECONDS: "20"
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: one idempotent continuation cycle
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import datetime, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+
+          KEY = os.environ["OPENHANDS_API_KEY"]
+          BASE = os.environ.get("API_BASE", "https://app.all-hands.dev").rstrip("/")
+          PIN = os.environ["PIN_LITERAL"].strip()
+          REPO = os.environ.get("TARGET_REPO", "")
+          TOUCH_PATH = os.environ.get("TOUCH_PATH", "")
+          IDLE = float(os.environ.get("IDLE_SECONDS", "600"))
+          DURATION = float(os.environ.get("DURATION_SECONDS", "240"))
+          POLL = float(os.environ.get("POLL_SECONDS", "20"))
+          FORCE = (os.environ.get("FORCE") or "").lower() in ("1", "true", "yes")
+
+          PROMPT = open(".github/prompts/ai-gd-continue.txt", encoding="utf-8").read()
+
+
+          def api(path, method="GET", body=None, session_key=None):
+              url = path if path.startswith("http") else BASE + path
+              data = None if body is None else json.dumps(body).encode()
+              headers = {
+                  "Authorization": "Bearer " + KEY,
+                  "Accept": "application/json",
+                  "Content-Type": "application/json",
+              }
+              if session_key:
+                  headers["X-Session-API-Key"] = session_key
+              req = urllib.request.Request(url, data=data, method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      raw = response.read()
+                      return response.status, (json.loads(raw) if raw else None)
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read().decode("utf-8", "replace")
+              except Exception as exc:
+                  return 0, str(exc)
+
+
+          def age_seconds(stamp):
+              if not stamp:
+                  return 10 ** 9
+              try:
+                  then = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+              except ValueError:
+                  return 10 ** 9
+              now = datetime.datetime.now(datetime.timezone.utc)
+              return max(0.0, (now - then).total_seconds())
+
+
+          def cycle():
+              code, body = api("/api/v1/app-conversations?ids=" + PIN)
+              if code == 404:
+                  print(f"::error::pinned conversation {PIN} is gone; NOT creating a replacement")
+                  return 1
+              if code != 200:
+                  print(f"::warning::lookup HTTP {code}: {str(body)[:200]}; retrying")
+                  return 0
+              conv = body[0] if isinstance(body, list) and body else (body if isinstance(body, dict) else {})
+              if not conv:
+                  print(f"::error::pinned conversation {PIN} not in the API; NOT creating a replacement")
+                  return 1
+
+              exec_status = conv.get("execution_status") or "-"
+              sandbox_status = conv.get("sandbox_status") or "-"
+              sandbox_id = conv.get("sandbox_id") or ""
+              conv_url = (conv.get("conversation_url") or "").rstrip("/")
+              session_key = conv.get("session_api_key") or ""
+              repo = conv.get("selected_repository") or ""
+              if isinstance(repo, dict):
+                  repo = repo.get("full_name") or ""
+              age = age_seconds(conv.get("updated_at"))
+              print(f"exec={exec_status} sandbox={sandbox_status} id={sandbox_id} "
+                    f"updated_age={int(age)}s repo={repo}")
+              if REPO and repo and repo != REPO:
+                  print(f"::error::pin {PIN} drives '{repo}', expected '{REPO}'")
+                  return 1
+              if not sandbox_id:
+                  print(f"::error::pin {PIN} has no sandbox")
+                  return 1
+
+              if sandbox_status.upper() != "RUNNING":
+                  rc, _ = api(f"/api/v1/sandboxes/{sandbox_id}/resume", method="POST")
+                  print(f"resume sandbox: HTTP {rc}")
+                  if rc in (404, 410):
+                      print(f"::error::sandbox {sandbox_id} is gone; pinned chat cannot be continued")
+                      return 1
+
+              if conv_url and TOUCH_PATH:
+                  query = urllib.parse.urlencode({"path": TOUCH_PATH})
+                  rc, _ = api(f"{conv_url}/file/create_directory?{query}",
+                              method="POST", session_key=session_key)
+                  print(f"keepalive touch: HTTP {rc}")
+
+              if exec_status == "running":
+                  print("agent is running; nothing to do")
+                  return 0
+              if not FORCE and age < IDLE:
+                  print(f"agent stopped {int(age)}s ago (< {int(IDLE)}s); primary watchdog owns this window")
+                  return 0
+
+              rc, rb = api(f"/api/v1/app-conversations/{PIN}/send-message", method="POST",
+                           body={"role": "user",
+                                 "content": [{"type": "text", "text": PROMPT}],
+                                 "run": True})
+              print(f"send continuation: HTTP {rc} {str(rb)[:200]}")
+              if 200 <= rc < 300:
+                  return 2
+              if rc in (404, 410):
+                  print(f"::error::pinned chat {PIN} refuses messages (HTTP {rc})")
+                  return 1
+              return 0
+
+
+          deadline = time.time() + DURATION
+          while time.time() < deadline:
+              rc = cycle()
+              if rc:
+                  sys.exit(rc)
+              time.sleep(POLL)
+          print("backup window finished")
+          PY
