@@ -3,7 +3,7 @@ name: Watchdog guard (event-driven revive)
 # Third safety net for the AI-GD watchdog, and the only one that does NOT
 # depend on GitHub's scheduler.
 #
-# The keep-working-ai-gd.yml chain re-dispatches itself at the end of every
+# The auto-continue-ai-gd.yml chain re-dispatches itself at the end of every
 # run, so normally nothing is needed.  The failure mode this file covers is the
 # chain breaking: a dispatch that fails, a run cancelled by a push, or a run
 # killed before its chain job.  The existing sentinel covers that case, but it
@@ -95,8 +95,7 @@ jobs:
           # poll, continue-ai-gd-always is the 6-minute last-resort chain that
           # also recreates a dead conversation. A dead chain in either one stops
           # the conversation from being continued.
-          STALE_BY_WF = {"continue-ai-gd-always.yml": 1500}
-          for wf in ("keep-working-ai-gd.yml", "continue-ai-gd-always.yml"):
+          for wf in ("auto-continue-ai-gd.yml",):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
               except urllib.error.HTTPError as exc:
