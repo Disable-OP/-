@@ -1,0 +1,153 @@
+# RETIRED s3770w: duplicate AI-GD continuation chain.
+# auto-continue-ai-gd.yml is the single chain now (resolver --prefer-running,
+# keep_working_cloud.py --discover, self-chaining). Kept here for reference;
+# GitHub only runs files under .github/workflows/.
+# follow-ai-gd-conversation — keep every AI-GD watchdog on the chat the user is
+# actually in.
+#
+# The other workflows are pinned to one conversation id (PIN_LITERAL / the
+# AI_GD_PINNED_CONVERSATION_ID literal).  That is deliberate - a pin that moves
+# on its own can silently continue a different chat - but it also means that a
+# NEW chat for Disable-OP/AI-GD-2.011-Reconstruction is never picked up: the old
+# chat keeps being prompted until somebody edits every literal by hand.
+#
+# This workflow is the missing glue.  Every 10 minutes it asks the same resolver
+# the watchdogs use for the newest conversation attached to
+# Disable-OP/AI-GD-2.011-Reconstruction whose sandbox is live, and when that is
+# not the current pin it rewrites the id in every workflow that carries one and
+# commits the change.  The hand-off is therefore a reviewable git commit, not a
+# hidden side effect, and it only ever happens towards a LIVE chat of the right
+# repository.
+#
+# Hand-off rules:
+#   * never to another repository - the resolver filters on --repo;
+#   * never to the Client 10082 / GuestOS chats - --avoid;
+#   * never when the resolver fails or returns something that is not a UUID -
+#     the pin is left exactly as it is;
+#   * never when the current pin is the newest live chat (the common case);
+#   * at most one commit per hand-off, so the cron stays quiet.
+#
+# Required secret: OPENHANDS_API_KEY.  Uses the workflow's own GITHUB_TOKEN to
+# commit, so no extra PAT is needed.
+
+name: follow-ai-gd-conversation
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/10 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/follow-ai-gd-conversation.yml"
+
+concurrency:
+  group: follow-ai-gd-conversation
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  # Chats that belong to other projects and must never be adopted.
+  AVOID_IDS: 859c4dbe3c074c438c84d22ab519cf9c
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+          fetch-depth: 1
+
+      - name: resolve the newest live chat for the GD repository
+        id: resolve
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set; cannot resolve the conversation"
+            exit 1
+          fi
+
+          # The pin is whatever the main workflow currently carries; it is the
+          # fallback for the resolver and the value we compare against.
+          PIN=$(grep -m1 -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' \
+                  .github/workflows/continue-ai-gd-always.yml 2>/dev/null | head -1)
+          [ -n "$PIN" ] || PIN=$(head -1 .watchdog-pin 2>/dev/null | tr -d '[:space:]')
+          echo "current pin: ${PIN:-<none>}"
+
+          CHOICE=""
+          if [ -f resolve_ai_gd_conversation.py ]; then
+            CHOICE=$(GITHUB_ENV=/tmp/.gh_env python3 resolve_ai_gd_conversation.py \
+                       --repo "$TARGET_REPO" \
+                       --pinned "$PIN" \
+                       --avoid "$AVOID_IDS" 2>/dev/null | tail -1 | tr -d '[:space:]') || CHOICE=""
+          fi
+          echo "resolver choice: ${CHOICE:-<none>}"
+
+          if ! printf '%s' "$CHOICE" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+            echo "::notice::resolver gave no usable id; leaving the pin untouched"
+            echo "handoff=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$CHOICE" = "$PIN" ]; then
+            echo "::notice::pin $PIN is already the newest live chat; nothing to do"
+            echo "handoff=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "handoff=$CHOICE" >> "$GITHUB_OUTPUT"
+          echo "::notice::handing off $PIN -> $CHOICE"
+
+      - name: rewrite every pin literal and commit
+        if: steps.resolve.outputs.handoff != ''
+        env:
+          NEW: ${{ steps.resolve.outputs.handoff }}
+        run: |
+          set -eu
+          OLD=$(grep -m1 -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' \
+                  .github/workflows/continue-ai-gd-always.yml 2>/dev/null | head -1)
+          python3 - "$OLD" "$NEW" <<'PY'
+          import glob, os, sys
+
+          old, new = sys.argv[1], sys.argv[2]
+          if not old or old == new:
+              print("nothing to rewrite")
+              raise SystemExit
+
+          targets = sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/workflows/*.yaml'))
+          changed = []
+          for path in targets:
+              with open(path, 'r', encoding='utf-8') as f:
+                  text = f.read()
+              if old not in text:
+                  continue
+              # Only rewrite the dashed id; the 32-hex form is never used here.
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.write(text.replace(old, new))
+              changed.append(path)
+
+          with open('.watchdog-pin', 'w', encoding='utf-8') as f:
+              f.write(new + '\n')
+
+          print(f"rewrote {old} -> {new} in {len(changed)} workflow(s)")
+          for path in changed:
+              print(f"  {path}")
+          PY
+
+          git config user.name "openhands-watchdog"
+          git config user.email "openhands@all-hands.dev"
+          git add -A .github/workflows .watchdog-pin
+          if git diff --cached --quiet; then
+            echo "::notice::no literal carried the old pin; nothing committed"
+            exit 0
+          fi
+          git commit -q -m "watchdog: follow conversation $NEW (newest live chat for $TARGET_REPO)"
+          git push -q origin HEAD:main
+          echo "::notice::pin moved to $NEW"
