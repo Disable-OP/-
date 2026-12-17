@@ -1,0 +1,218 @@
+# RETIRED s3770w: duplicate AI-GD continuation chain.
+# auto-continue-ai-gd.yml is the single chain now (resolver --prefer-running,
+# keep_working_cloud.py --discover, self-chaining). Kept here for reference;
+# GitHub only runs files under .github/workflows/.
+name: Conversation liveness (direct prompt)
+
+# The four existing watchdogs all check WORKFLOW health: keep-working-ai-gd,
+# continue-ai-gd-always, watchdog-guard and watchdog-sentinel only look at
+# action runs.  None of them looks at the CONVERSATION.  So when the chat
+# itself stops - the agent finishes a turn and nobody prompts it again, the
+# sandbox gets paused, or send-message is accepted but nothing runs - every
+# workflow stays green while nothing is being continued.
+#
+# This workflow closes that hole.  It asks the OpenHands API directly what the
+# pinned conversation is doing and acts on the answer:
+#
+#   MISSING / not in the API   -> ::error:: and a red run (the guard and the
+#                                 sentinel act on red runs; this must not be
+#                                 silent)
+#   sandbox PAUSED             -> POST /api/v1/sandboxes/{id}/resume
+#   execution_status != running and updated_at older than STALE_MINUTES
+#                              -> POST .../send-message with run=true
+#   running and recently updated -> nothing, just a summary line
+#
+# It never creates a conversation, never changes the pin, and never posts while
+# the agent is running (a long tool call keeps updated_at old; posting then
+# would queue a duplicate prompt on top of the work in progress).
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Post even if the conversation was updated recently"
+        required: false
+        default: "false"
+
+concurrency:
+  group: conversation-liveness
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  EXPECTED_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  STALE_MINUTES: "25"
+  LONG_TURN_MINUTES: "90"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe the pinned conversation and prompt it when it is stale
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import datetime, json, os, sys, urllib.error, urllib.request
+
+          KEY = os.environ["OPENHANDS_API_KEY"]
+          BASE = os.environ.get("API_BASE", "https://app.all-hands.dev")
+          STALE = int(os.environ.get("STALE_MINUTES", "25")) * 60
+          LONG_TURN = int(os.environ.get("LONG_TURN_MINUTES", "90")) * 60
+          FORCE = (os.environ.get("FORCE") or "").lower() in ("1", "true", "yes")
+
+          pin = ""
+          try:
+              with open(".watchdog-pin") as fh:
+                  pin = fh.readline().strip()
+          except OSError:
+              pass
+          if not pin:
+              pin = os.environ["PIN_LITERAL"]
+
+          prompt = ""
+          for path in (".github/prompts/ai-gd-continue.txt",):
+              try:
+                  with open(path) as fh:
+                      prompt = fh.read().strip()
+              except OSError:
+                  pass
+          if not prompt:
+              prompt = (
+                  "CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION.\n"
+                  "You are the same agent in the same conversation and the same "
+                  "workspace. Do not spawn sub-agents, child conversations or new "
+                  "sandboxes. Read AGENTS.md, TODO_next_round.json and the tail of "
+                  "worklog.md, then keep decoding and banking functions: write the "
+                  "C/C++ under reconstruction/, compile with the NDK wrapper, score "
+                  "with tools/verify_func.py, commit and push each PASS. Do not stop "
+                  "after a plan; stop only when genuinely blocked and leave a precise "
+                  "note."
+              )
+
+          def call(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(
+                  BASE + path,
+                  method=method,
+                  data=data,
+                  headers={
+                      "Authorization": "Bearer " + KEY,
+                      "Accept": "application/json",
+                      "Content-Type": "application/json",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=40) as resp:
+                      raw = resp.read()
+                      return resp.status, (json.loads(raw) if raw.strip() else {})
+              except urllib.error.HTTPError as exc:
+                  raw = exc.read()
+                  try:
+                      payload = json.loads(raw) if raw.strip() else {}
+                  except ValueError:
+                      payload = {"raw": raw[:400].decode("utf-8", "replace")}
+                  return exc.code, payload
+              except Exception as exc:  # noqa: BLE001 - network is best effort
+                  return 0, {"error": "%s: %s" % (type(exc).__name__, exc)}
+
+          def age(ts):
+              if not ts:
+                  return None
+              when = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                  tzinfo=datetime.timezone.utc
+              )
+              return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
+
+          out = []
+          out.append("pin=%s" % pin)
+          status, body = call("/api/v1/app-conversations?ids=%s" % pin)
+          conv = body[0] if isinstance(body, list) and body else None
+          if status != 200:
+              print("::error::GET conversation HTTP %s: %s" % (status, body))
+              sys.exit(1)
+          if not conv:
+              print("::error::conversation %s is not in the API (MISSING)" % pin)
+              sys.exit(1)
+
+          # Repo fence: this repo also drives the Blockman-10082 and GuestOS
+          # chats, and .watchdog-pin is a plain file that any run may rewrite.
+          # A pin that resolves to a conversation attached to another project
+          # must NOT be prompted with the GD prompt - that is exactly how a
+          # watchdog ends up "continuing a different conversation".  Refuse and
+          # go red instead; the sentinel/guard then revive the right pin.
+          expected = os.environ.get("EXPECTED_REPO", "")
+          repo = conv.get("selected_repository")
+          if expected and repo != expected:
+              print(
+                  "::error::pin %s is attached to %r, expected %r - refusing to prompt"
+                  % (pin, repo, expected)
+              )
+              print("\n".join(out))
+              sys.exit(1)
+          out.append("repo=%s (expected)" % repo)
+
+          state = conv.get("execution_status")
+          sandbox = conv.get("sandbox_status")
+          sandbox_id = conv.get("sandbox_id")
+          idle = age(conv.get("updated_at"))
+          out.append(
+              "execution_status=%s sandbox_status=%s updated=%s age=%.0fs"
+              % (state, sandbox, conv.get("updated_at"), idle if idle is not None else -1)
+          )
+
+          acted = False
+          if sandbox == "PAUSED" and sandbox_id:
+              code, payload = call("/api/v1/sandboxes/%s/resume" % sandbox_id, "POST", {})
+              out.append("resume sandbox %s -> HTTP %s" % (sandbox_id, code))
+              acted = acted or code in (200, 201, 202, 204)
+          elif sandbox == "MISSING":
+              print("::error::sandbox for %s is MISSING; the chat cannot be continued" % pin)
+              sys.exit(1)
+
+          if state == "running":
+              if idle is not None and idle > LONG_TURN:
+                  out.append(
+                      "::warning::still running after %.0f min - long turn, not posting"
+                      % (idle / 60.0)
+                  )
+              out.append("running: nothing to do")
+          elif FORCE or idle is None or idle >= STALE:
+              payload = {
+                  "role": "user",
+                  "content": [{"type": "text", "text": prompt}],
+                  "run": True,
+              }
+              code, resp = call(
+                  "/api/v1/app-conversations/%s/send-message" % pin, "POST", payload
+              )
+              out.append("send-message -> HTTP %s" % code)
+              if code not in (200, 201, 202, 204):
+                  print("::error::send-message HTTP %s: %s" % (code, resp))
+                  print("\n".join(out))
+                  sys.exit(1)
+              acted = True
+          else:
+              out.append("idle but fresh (%.0fs < %ds): waiting" % (idle, STALE))
+
+          text = "\n".join(out)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("```\n" + text + "\n```\n")
+          PY
