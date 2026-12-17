@@ -1,0 +1,414 @@
+# RETIRED s3770w: duplicate AI-GD continuation chain.
+# auto-continue-ai-gd.yml is the single chain now (resolver --prefer-running,
+# keep_working_cloud.py --discover, self-chaining). Kept here for reference;
+# GitHub only runs files under .github/workflows/.
+name: Keep OpenHands conversation working (AI-GD 2.011)
+
+# Runs outside the sandbox, so closing the browser tab or losing the sandbox
+# does not stop the reconstruction.
+#
+# Two jobs per run:
+#   keep-working  polls the conversation for ~12 minutes, resumes a PAUSED
+#                 sandbox, touches the sandbox before runtime-api reaps it, and
+#                 posts a continuation prompt when the agent stops.
+#   chain         ALWAYS runs (unless the run was cancelled), re-enables this
+#                 workflow if it was disabled, then dispatches the next run.
+#                 The next run waits in the keep-working concurrency group until
+#                 this one is gone, so exactly one watchdog is active at a time.
+#
+# TRIGGERS ARE DELIBERATELY REDUNDANT.  A single trigger has failed in practice:
+# GitHub has dropped the */6 schedule for this repo entirely while keeping
+# workflow_dispatch, so a push on main is the only trigger that never depends on
+# the scheduler, and the 30-minute cron is the fastest scheduler-based recovery.
+# The ping workflow (keep-alive-ping.yml) also re-enables this workflow whenever
+# it is disabled in the UI or by GitHub inactivity.
+#
+# Do not remove the triggers.  AGENTS.md records that they are intentional.
+#
+# Why the touch matters: runtime-api pauses a sandbox roughly when the
+# agent-server's /server_info idle_time reaches runtime_idle_timeout_seconds
+# (1200 s = 20 min on Cloud).  A bare GET /server_info does not reset that
+# clock; file endpoints do.  keep_working_cloud.py therefore calls the
+# idempotent POST .../file/create_directory on the workspace well before the
+# threshold.  Without it, closing the browser for 20 minutes pauses the sandbox
+# and the run in flight dies.
+#
+# ubuntu-slim is the cheap 1-CPU GitHub-hosted runner with a 15-minute job
+# limit.  The poll job is capped at 14 minutes and the Python loop at 12, which
+# leaves room for checkout.  The chain job must never depend on the poll job
+# finishing cleanly: an earlier version used `needs.keep-working.outputs.complete
+# == 'true'`, the poll job hit its timeout before setting that output, the chain
+# was skipped, and the whole watchdog died silently while the sandbox was reaped.
+#
+# Workspace: the AI-GD sandbox mounts the checkout at
+#   /workspace/project/AI-GD-2.011-Reconstruction
+# (the older /home/z/my-project path is gone).  The poll step passes that path
+# explicitly as --touch-path, so the keepalive does not depend on the
+# conversation metadata and can never create a stray directory.
+#
+# Required repository secret:
+#   OPENHANDS_API_KEY   OpenHands Cloud API key
+#
+#   This secret EXPIRES.  When it does, every poll returns
+#   401 {'error': 'NoCredentialsError'}, nothing is prompted, and the sandbox is
+#   eventually reaped.  keep_working_cloud.py now exits 3 after three
+#   consecutive 401/403 responses, so the run goes red and says so instead of
+#   exiting 0 for twelve minutes at a time.  A red keep-working run with
+#   "OPENHANDS_API_KEY is rejected" means: rotate the secret.
+#
+# Conversation target (ALWAYS THE PIN, s2676c + s2677):
+#   The pin is AUTHORITATIVE: every cycle continues it whatever its sandbox
+#   status (a PAUSED sandbox is resumable), and the resolver only hands off
+#   when that id is gone entirely.  This is the reconstruction chat whose
+#   sandbox mounts /workspace/project/AI-GD-2.011-Reconstruction.
+#   WHERE THE PIN COMES FROM (first non-empty wins):
+#     1. the `conversation_id` dispatch input (one run, --force);
+#     2. the repository variable AI_GD_PINNED_CONVERSATION_ID (no commit
+#        needed - set it in Settings > Secrets and variables > Actions);
+#     3. .watchdog-pin in this repository (written automatically when the
+#        watchdog has to adopt a different chat because the pinned id is gone);
+#     4. the literal AI_GD_PINNED_CONVERSATION_ID in the env block below,
+#        currently 4253bdcc-e760-4e77-a808-3c8a40c8d7b8.
+#   An adopted pin is committed back to .watchdog-pin, so the watchdog keeps
+#   following the chat that actually exists instead of re-running discovery
+#   every cycle.
+#   Set the repository variable AI_GD_PIN_ALWAYS=0 to restore discovery
+#   (--prefer-running: follow whichever chat for this repository is running).
+#   The resolve step trusts the resolver's answer only when it prints
+#   handoff=1 (it deliberately left the pin) or when a human dispatched an
+#   explicit conversation_id.  handoff=1 covers both a chat that is running
+#   right now and a pin that is no longer usable (MISSING / not live) with a
+#   live chat available, so the watchdog can never get stuck prompting a dead
+#   conversation.  A resolver crash prints no marker and is rewritten back to
+#   the pin.
+#   Modes:
+#     1. an explicit `conversation_id` dispatch input (--force) for one run;
+#     2. --always-pinned is the DEFAULT (AI_GD_PIN_ALWAYS=0 opts out);
+#     3. --newest (repository variable AI_GD_FOLLOW_NEWEST=1) restores
+#        newest-live-wins, where any chat opened for this repository takes the
+#        watchdog over.  Both opt-outs are deliberate escapes, not defaults.
+#
+#   Discovery is fenced: OH_AVOID_CONVERSATION_IDS carries the Client 10082
+#   conversation id, and keep_working_cloud.py skips it when looking for a
+#   replacement, so a dead AI-GD sandbox can never turn this watchdog into a
+#   second prompt loop on the other chat.  The reverse fence is in
+#   keep-working.yml.
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+    - cron: "*/30 * * * *"
+  push:
+    branches: [ main ]
+  repository_dispatch:
+    types: [ keep-working ]
+  workflow_dispatch:
+    inputs:
+      conversation_id:
+        description: "Conversation to continue (blank = the pinned conversation)"
+        required: false
+        default: ""
+      duration:
+        description: "Poll window in seconds (keep under 780 for the 14-minute job cap)"
+        required: false
+        default: "720"
+
+concurrency:
+  group: keep-working-ai-gd
+  cancel-in-progress: false
+
+# The conversation this watchdog must always continue.  It is a literal on
+# purpose: the repository variable AI_GD_CONVERSATION_ID was pointed at another
+# chat at least once, and the watchdog then followed that chat instead of this
+# one.  It is also the ONLY target by default (--always-pinned, s2676c).
+# Dispatch an explicit conversation_id to override a single run; edit this
+# literal to move the watchdog permanently.
+env:
+  AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  keep-working:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Check out the watchdog
+        uses: actions/checkout@v4
+
+      # ALWAYS THE PIN (s2676c).  --always-pinned keeps the pinned conversation
+      # for as long as it exists, so the watchdog cannot drift onto another
+      # chat that happens to be running for this repository.  An explicit
+      # dispatch input still pins that one run via --force.
+      - name: Resolve the conversation to continue
+        id: resolve
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          # PIN PRECEDENCE (s2677): dispatch input > repository variable
+          # AI_GD_PINNED_CONVERSATION_ID > .watchdog-pin (written by an earlier
+          # adoption) > the literal in the workflow env.  The variable lets the
+          # target move without a commit; .watchdog-pin keeps the watchdog on a
+          # live chat after the pinned id disappears, instead of re-adopting a
+          # different chat on every cycle.
+          OH_PIN_VAR: ${{ vars.AI_GD_PINNED_CONVERSATION_ID }}
+          OH_PIN_INPUT: ${{ inputs.conversation_id }}
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_FORCE_PIN: ${{ inputs.conversation_id != '' }}
+          # Follow the newest chat for this repository by created_at, whatever
+          # its sandbox status, so a chat opened after the pin was written is
+          # continued on the next cycle instead of being ignored.  MISSING
+          # conversations are never chosen.  Set the repository variable
+          # AI_GD_PIN_ALWAYS=1 to freeze the pin instead.
+          # NEWEST-WINS IS OPT-IN (s2669l).  It used to be the default, so any
+          # chat opened for this repository silently took the watchdog over.
+          # Set the repository variable AI_GD_FOLLOW_NEWEST=1 to get that
+          # behaviour back; the pin is authoritative otherwise.
+          OH_NEWEST: ${{ vars.AI_GD_FOLLOW_NEWEST == '1' && '1' || '0' }}
+          # ALWAYS THE PIN (s2676c).  --always-pinned keeps the pinned chat
+          # while it exists (PAUSED is resumable) and only hands off when the id
+          # is gone.  Set the repository variable AI_GD_PIN_ALWAYS=0 to restore
+          # discovery.
+          OH_ALWAYS_PINNED: ${{ vars.AI_GD_PIN_ALWAYS == '0' && '0' || '1' }}
+          OH_PREFER_RUNNING: '0'
+        run: |
+          # s2695: THE LITERAL IS AUTHORITATIVE. Only an explicit
+          # workflow_dispatch conversation_id may override it. The repository
+          # variable AI_GD_PINNED_CONVERSATION_ID and the .watchdog-pin file are
+          # deliberately NOT consulted any more: a stale variable (or a file
+          # written by an older run) could otherwise silently point the
+          # watchdog at a different chat, which is exactly what happened when
+          # the pin moved to 4253bdcc. To move the watchdog, edit the env
+          # literal above and commit - the change is reviewable in git.
+          PIN="$OH_PIN_INPUT"
+          [ -n "$PIN" ] || PIN="$AI_GD_PINNED_CONVERSATION_ID"
+          echo "OH_PINNED_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
+          echo "[pin] continuing $PIN"
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          FORCE=""
+          [ "$OH_FORCE_PIN" = "true" ] && FORCE="--force"
+          AP=""
+          [ "$OH_ALWAYS_PINNED" = "1" ] && AP="--always-pinned"
+          NW=""
+          [ "$OH_NEWEST" = "1" ] && NW="--newest"
+          PR=""
+          [ "$OH_PREFER_RUNNING" = "1" ] && PR="--prefer-running"
+          RESOLVE_LOG=$(python3 resolve_ai_gd_conversation.py \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --pinned "$PIN" \
+            --avoid "$OH_AVOID_CONVERSATION_IDS" \
+            $FORCE $AP $NW $PR 2>&1) || true
+          printf '%s\n' "$RESOLVE_LOG"
+          # The resolver writes OH_CONVERSATION_ID itself; this is the safety net
+          # for the case where it crashed before writing anything.
+          grep -q '^OH_CONVERSATION_ID=' "$GITHUB_ENV" \
+            || echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV"
+          resolved=$(grep -m1 '^OH_CONVERSATION_ID=' "$GITHUB_ENV" | cut -d= -f2-)
+          # PIN GUARD (s2669l, relaxed in s2675f, marker-based in s2675g).  The
+          # resolver may leave the pin when (a) a human dispatched an explicit
+          # conversation_id (OH_FORCE_PIN), or (b) it printed handoff=1: a chat
+          # whose execution_status is running (the chat an agent is working in
+          # right now - exactly what "always continue" means across sessions),
+          # or the pin is no longer usable (MISSING / not live) and a live chat
+          # exists.  A resolver that crashed prints no marker, and its answer is
+          # rewritten back to the pin so a half-failed search can never move the
+          # watchdog onto an unrelated chat.
+          # s2731: HARD PIN. A handoff (the resolver leaving the pin for another
+          # chat) is now rewritten back as well, so this workflow can only ever
+          # continue the literal in the env block. If that chat is gone the run
+          # keeps the pin and goes red; a human re-pins by editing the literal.
+          # Drifting onto "the newest chat for this repo" is what made the
+          # watchdog continue a different conversation.
+          if [ "$OH_FORCE_PIN" != "true" ] && [ "$resolved" != "$PIN" ]; then
+            echo "::warning::resolver chose $resolved; overriding back to the pinned $PIN"
+            grep -v '^OH_CONVERSATION_ID=' "$GITHUB_ENV" > "$GITHUB_ENV.pin" || true
+            echo "OH_CONVERSATION_ID=$PIN" >> "$GITHUB_ENV.pin"
+            mv "$GITHUB_ENV.pin" "$GITHUB_ENV"
+            resolved="$PIN"
+          fi
+          if [ -n "$resolved" ] && [ "$resolved" != "$PIN" ]; then
+            echo "::warning::continuing $resolved, not the pinned $PIN"
+            # The resolver only hands off when the pinned id is gone (or a human
+            # forced it), so the surviving id becomes the new pin.
+            echo "OH_ADOPTED=$resolved" >> "$GITHUB_ENV"
+          fi
+
+      # SELF-HEALING PIN (s2677).  When the resolver had to leave the pinned id
+      # because it is gone (deleted chat / dead sandbox with no resume), the id
+      # it chose becomes the pin for every later cycle.  Without this the
+      # watchdog re-ran discovery on every cycle and could land on a different
+      # chat each time.  Best effort: a failed push must never stop the poll.
+      - name: Persist an adopted pin
+        if: always() && env.OH_ADOPTED != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEW="$OH_ADOPTED"
+          case "$NEW" in
+            *[!0-9a-f-]*) echo "::warning::refusing to persist '$NEW' (not a conversation id)"; exit 0 ;;
+          esac
+          if [ -f .watchdog-pin ] && [ "$(head -1 .watchdog-pin | tr -d '[:space:]')" = "$NEW" ]; then
+            echo "pin already $NEW"
+            exit 0
+          fi
+          printf '%s\n' "$NEW" > .watchdog-pin
+          git config user.name "openhands-watchdog"
+          git config user.email "openhands@all-hands.dev"
+          git add .watchdog-pin
+          git commit -q -m "watchdog: pin -> $NEW (previous pin no longer usable)"
+          git push -q origin HEAD:main && echo "::notice::pinned $NEW"
+
+      - name: Report conversation and sandbox status
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
+          # Never let discovery switch onto the Client 10082 chat: both
+          # conversations share this repository, so a bare "newest live chat"
+          # lookup can land on the wrong agent and prompt it instead.
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_DURATION: ${{ inputs.duration || '720' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --check \
+            --auth-backoff 0 \
+            --conversation-id "$OH_CONVERSATION_ID" \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prompt-file .github/prompts/ai-gd-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      # ubuntu-slim ships Python 3.12.3, so setup-python is unnecessary and
+      # would spend ~28 s of the job budget downloading a toolcache.
+      - name: Keep the conversation running
+        if: always()
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || inputs.conversation_id || env.AI_GD_PINNED_CONVERSATION_ID }}
+          # Never let discovery switch onto the Client 10082 chat: both
+          # conversations share this repository, so a bare "newest live chat"
+          # lookup can land on the wrong agent and prompt it instead.
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_DURATION: ${{ inputs.duration || '720' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --duration "$OH_DURATION" \
+            --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
+            --poll-seconds 10 \
+            --idle-seconds 15 \
+            --min-prompt-interval 60 \
+            --auth-backoff 600 \
+            --conversation-id "$OH_CONVERSATION_ID" \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prompt-file .github/prompts/ai-gd-continue.txt
+
+  # Always hand off to a replacement run, even if the poll job failed or hit
+  # its timeout.  A manual cancel still stops the chain.
+  chain:
+    needs: keep-working
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable this workflow if it was disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A disabled workflow cannot dispatch itself, so this is the one place
+          # the watchdog can repair itself.  Ignore failures: dispatch matters more.
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-working-ai-gd.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: Dispatch the replacement run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          # 6 x 15 s: a GitHub-wide 500/503 ("no healthy upstream") lasts longer
+          # than the old 3 x 5 s window and killed the chain on 2026-12-10.
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-working-ai-gd.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/dispatch.out 2>/dev/null || true
+            echo "::error::Could not dispatch the replacement watchdog (HTTP $code)"
+            exit 1
+          fi
+
+      # The */5 schedule for the ping workflow is throttled hard on this repo:
+      # GitHub fired it twice in a 24-hour window instead of 288 times.  The ping
+      # is the only place the keepalive heartbeat is refreshed, so when its
+      # schedule is dropped the heartbeat goes stale and the 60-day inactivity
+      # rule can disable every scheduled workflow here.  Dispatching the ping
+      # from this chain makes the touch and the heartbeat independent of the
+      # scheduler, at the cost of one cheap job per watchdog cycle.
+      - name: Dispatch the ping workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-alive-ping.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          # A missed ping is recoverable on the next cycle, so do not fail the
+          # chain over it; the replacement watchdog matters more.
+          if [ "$code" != "204" ]; then
+            cat /tmp/ping.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
+          fi
+
+      # Same reasoning as the ping above: the sentinel is the only thing that
+      # revives a dead chain, so its own schedule must not be the single point
+      # of failure.  One cheap dispatch per cycle keeps the safety net honest.
+      - name: Dispatch the sentinel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/sentinel.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/watchdog-sentinel.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "sentinel dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/sentinel.out 2>/dev/null || true
+            echo "::warning::Could not dispatch the sentinel (HTTP $code)"
+          fi
