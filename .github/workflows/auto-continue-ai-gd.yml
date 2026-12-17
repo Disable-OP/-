@@ -40,6 +40,11 @@ on:
         default: "false"
   schedule:
     - cron: "*/10 * * * *"
+  # External poke: any system holding a token can POST
+  #   /repos/Disable-OP/-/dispatches  {"event_type":"ai-gd-continue"}
+  # so a missed GitHub schedule is never the only reason the chat stops.
+  repository_dispatch:
+    types: [ai-gd-continue]
   push:
     branches: [main]
     paths:
@@ -66,6 +71,9 @@ jobs:
   continue:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    outputs:
+      posted: ${{ steps.continue.outputs.posted }}
+      result: ${{ steps.continue.outcome }}
     steps:
       - uses: actions/checkout@v4
 
@@ -97,11 +105,13 @@ jobs:
           echo "continuing ${OH_CONVERSATION_ID:-$PIN_LITERAL}"
 
       - name: continue it
+        id: continue
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
         run: |
           set -u
           CONV="${OH_CONVERSATION_ID:-$PIN_LITERAL}"
+          set +e
           python3 keep_working_cloud.py \
             --base-url "$API_BASE" \
             --conversation-id "$CONV" \
@@ -114,6 +124,11 @@ jobs:
             --idle-seconds 20 \
             --min-prompt-interval "$MIN_PROMPT_INTERVAL" \
             --prompt-file .github/prompts/ai-gd-continue.txt
+          rc=$?
+          set -e
+          echo "keep_working_cloud exit $rc"
+          if [ "$rc" -ne 0 ]; then echo "posted=0" >> "$GITHUB_OUTPUT"; exit "$rc"; fi
+          echo "posted=1" >> "$GITHUB_OUTPUT"
 
       - name: record the conversation actually continued
         if: always()
@@ -154,7 +169,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep "${CHAIN_DELAY_SECONDS:-180}"
+          # A failed or prompt-less cycle must not wait: re-dispatch at once.
+          if [ "${{ needs.continue.outputs.posted }}" = "1" ]; then
+            sleep "${CHAIN_DELAY_SECONDS:-180}"
+          else
+            echo "previous cycle posted no prompt (result=${{ needs.continue.outputs.result }}) - dispatching immediately"
+          fi
           code=000
           for attempt in 1 2 3 4 5 6; do
             code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
