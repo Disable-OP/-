@@ -62,7 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for wf in keep-working.yml keep-working-ai-gd.yml continue-ai-gd-always.yml \
+          for wf in keep-working.yml auto-continue-ai-gd.yml \
                   watchdog-guard.yml watchdog-sentinel.yml keep-alive-ping.yml; do
             code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
               -H "Authorization: Bearer $GH_TOKEN" \
@@ -76,7 +76,7 @@ jobs:
           # Enable/disable state lives in GitHub; the triggers live in the file.
           # If the file lost them, no runner can fix it - fail so it is visible.
           miss=0
-          for f in keep-working.yml keep-working-ai-gd.yml continue-ai-gd-always.yml \
+          for f in keep-working.yml auto-continue-ai-gd.yml \
                    keep-alive-ping.yml; do
             grep -qE '^\s*-\s*cron:' ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no schedule trigger"; miss=1; }
             grep -qE '^\s*push:'    ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no push trigger"; miss=1; }
@@ -130,7 +130,7 @@ jobs:
           # 30 most recent runs, so stale_runs.py never saw it either, and the
           # ping logged "1 active/queued run(s); no dispatch needed" every tick
           # while the conversation had no poller at all.
-          for wf in keep-working.yml keep-working-ai-gd.yml; do
+          for wf in keep-working.yml auto-continue-ai-gd.yml; do
             active=0
             for st in queued in_progress; do
               if [ "$st" = "queued" ]; then lim=1500; else lim=1800; fi
