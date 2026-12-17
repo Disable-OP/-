@@ -19,6 +19,9 @@
 # Hard rules, inherited from the pinned watchdogs and NOT to be relaxed:
 #   * Never create a conversation or a sandbox. If the target is gone we keep
 #     prompting the pin and go red; watchdog-guard/sentinel handle a real death.
+#   * The continue job must finish inside its 12-minute cap: checkout + a
+#     120 s discovery wait + RUN_SECONDS must stay below 720 s, otherwise the
+#     job is cancelled mid-cycle and the prompt is lost (540 + 120 + 40 = 700).
 #   * Never prompt a conversation whose execution_status is running - that
 #     queues a duplicate turn.
 #   * --min-prompt-interval keeps duplicate prompts out even when several
@@ -55,7 +58,7 @@ env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   API_BASE: https://app.all-hands.dev
-  RUN_SECONDS: "600"
+  RUN_SECONDS: "540"
   MIN_PROMPT_INTERVAL: "240"
   CHAIN_DELAY_SECONDS: "180"
 
