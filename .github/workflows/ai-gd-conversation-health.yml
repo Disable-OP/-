@@ -27,6 +27,13 @@ name: ai-gd-conversation-health
 on:
   schedule:
     - cron: "*/15 * * * *"
+  # Verify the moment a continuation finishes: a dispatch that returned 204 but
+  # did not move the chat is invisible to the schedule for up to 15 minutes.
+  # A run started this way never dispatches (see EVENT below), so the trigger
+  # cannot spin.
+  workflow_run:
+    workflows: ["auto-continue-ai-gd"]
+    types: [completed]
   workflow_dispatch:
   push:
     branches: [main]
@@ -45,7 +52,9 @@ env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   API_BASE: https://app.all-hands.dev
-  STALE_MINUTES: "40"
+  # A verification run looks at a chat that was prompted seconds ago, so a
+  # shorter staleness window is meaningful there.
+  STALE_MINUTES: ${{ github.event_name == 'workflow_run' && '20' || '40' }}
 
 jobs:
   health:
@@ -75,6 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CONV_IN: ${{ env.OH_CONVERSATION_ID }}
           REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
         run: |
           set -u
           python3 - "${CONV_IN:-$PIN_LITERAL}" <<'PY'
@@ -106,6 +116,11 @@ jobs:
                   return 0, {}
 
           def revive(reason):
+              if os.environ.get("EVENT") == "workflow_run":
+                  # This run exists to check the dispatch that just finished;
+                  # dispatching from here would make a tight loop.
+                  print("%s -> not re-dispatching (post-dispatch check)" % reason)
+                  sys.exit(1)
               code, _ = call(
                   "https://api.github.com/repos/%s/actions/workflows/"
                   "auto-continue-ai-gd.yml/dispatches" % REPO,
