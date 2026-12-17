@@ -2,8 +2,8 @@
 # GitHub's scheduler.
 #
 # This repository already runs five AI-GD watchdogs:
-#   keep-working-ai-gd.yml     12-minute poll + sandbox touch + chain (the one
-#                              that actually continues the conversation)
+#   auto-continue-ai-gd.yml     10-minute poll + sandbox touch + chain (the ONE
+#                              chain that continues the conversation)
 #   always-continue-ai-gd.yml  last-resort continuation
 #   continue-ai-gd-backup.yml  chainless backup on odd cron offsets
 #   watchdog-guard.yml         workflow_run-driven revive of the chain
@@ -50,7 +50,7 @@ env:
   # The conversation this repository must always continue.  Same literal as
   # keep-working-ai-gd.yml and pin-guard.yml — edit all three together.
   AI_GD_PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
-  WATCHDOG_WORKFLOW: keep-working-ai-gd.yml
+  WATCHDOG_WORKFLOW: auto-continue-ai-gd.yml
   STALE_MINUTES: "15"
 
 jobs:
@@ -79,9 +79,8 @@ jobs:
           LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
 
           WATCHDOGS = [
-              "keep-working-ai-gd.yml",
+              "auto-continue-ai-gd.yml",
               "always-continue-ai-gd.yml",
-              "continue-ai-gd-always.yml",
               "continue-ai-gd-backup.yml",
               "watchdog-guard.yml",
               "watchdog-sentinel.yml",
