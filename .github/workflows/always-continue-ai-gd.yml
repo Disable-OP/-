@@ -1,0 +1,80 @@
+# Guaranteed continuation for the GD 2.011 reconstruction conversation.
+#
+# A BACKSTOP, not a second primary watchdog. It pins one conversation and keeps
+# it moving even if every other AI-GD workflow in this repository has died:
+#
+#   * every 5 minutes, plus a self-dispatch chain, so continuity does not depend
+#     on GitHub cron (cron is best-effort and can lag by many minutes);
+#   * if the agent is already running, do nothing;
+#   * if the primary watchdog (auto-continue-ai-gd) ran in the last 20 minutes
+#     and did not fail, do not post a second prompt - only keep the sandbox warm;
+#   * otherwise resume a PAUSED sandbox, touch the workspace (only file/git/bash
+#     endpoints reset the 20-minute idle reaper), then post one prompt;
+#   * a cooldown measured against the conversation's own updated_at prevents
+#     prompt pile-ups;
+#   * a missing conversation is an error. This workflow never creates a
+#     conversation and never creates a sandbox.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+
+name: Always continue AI-GD conversation
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Post even if the cooldown has not elapsed"
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/5 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/always-continue-ai-gd.yml"
+      - ".github/scripts/always_continue.py"
+
+concurrency:
+  group: always-continue-ai-gd
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  PRIMARY_WORKFLOW: auto-continue-ai-gd.yml
+  COOLDOWN_SECONDS: "240"
+  IDLE_TOUCH_SECONDS: "300"
+  CHAIN_DELAY_SECONDS: "240"
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: continue the pinned conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 .github/scripts/always_continue.py
+
+      - name: chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-240}"
+          gh workflow run always-continue-ai-gd.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::self-dispatch failed; the 5-minute cron will pick it up"
