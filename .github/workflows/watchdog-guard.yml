@@ -26,7 +26,7 @@ name: Watchdog guard (event-driven revive)
 
 on:
   workflow_run:
-    workflows: ["Keep OpenHands conversation working (AI-GD 2.011)"]
+    workflows: ["auto-continue-ai-gd"]
     types: [completed]
   workflow_dispatch:
 
@@ -64,6 +64,7 @@ jobs:
           REPO = os.environ["REPO"]
           REF = os.environ["REF"]
           STALE = int(os.environ["STALE_SECONDS"])
+          STALE_BY_WF = {"auto-continue-ai-gd.yml": STALE}
           API = "https://api.github.com"
           LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
 
@@ -91,10 +92,9 @@ jobs:
               return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
 
           summary = []
-          # Both GD watchdogs are revived: keep-working-ai-gd is the 12-minute
-          # poll, continue-ai-gd-always is the 6-minute last-resort chain that
-          # also recreates a dead conversation. A dead chain in either one stops
-          # the conversation from being continued.
+          # auto-continue-ai-gd is the only prompter for the GD 2.011 chat; the
+          # older keep-working-ai-gd / continue-ai-gd-always files now live in
+          # .github/workflows-disabled, so reviving them would do nothing.
           for wf in ("auto-continue-ai-gd.yml",):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
