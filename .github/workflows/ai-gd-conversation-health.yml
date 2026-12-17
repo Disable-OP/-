@@ -1,27 +1,33 @@
-# AI-GD conversation health — the one check nothing else makes.
-#
-# The other watchdogs all look at *workflow runs*: sentinel/guard revive a chain
-# whose runs stopped. None of them notices the failure that actually ends a chat:
-# the runs stay green while the conversation itself stops moving (sandbox paused
-# and resume failing, prompt rejected, pin pointing at a dead id).
-#
-# This job reads the conversation record directly. When the chat has not been
-# updated for STALE_MINUTES it dispatches the prompter (auto-continue-ai-gd) and
-# fails the run, so a stall shows up in the Actions tab instead of silently
-# burning the sandbox until it is reaped.
-#
-# It never posts a prompt and never creates a conversation or a sandbox. An
-# HTTP 401/404 is reported as a failure and deliberately NOT treated as "the
-# conversation is gone": only a human decides that.
-#
-# Required repository secret: OPENHANDS_API_KEY.
+name: ai-gd-conversation-health
 
-name: ai-gd conversation health
+# Fourth safety net: is the conversation the chain follows actually MOVING?
+#
+# watchdog-sentinel and watchdog-guard answer "is a watchdog run alive". They
+# cannot see the case where every run succeeds but the chat never moves: a
+# resolver that keeps choosing a dead chat, a key that only fails on the
+# message POST, or a conversation whose sandbox is MISSING. This workflow
+# reads the conversation record itself.
+#
+# It resolves the target with the SAME resolver the chain uses, so it never
+# resurrects a chat the user has left. If the user opens a new chat, the
+# resolver returns the new one and this check follows it too. (An earlier
+# version hard-coded the pin and dispatched with force_pin=true, which pinned
+# the chain back onto an abandoned chat - the exact failure it should catch.)
+#
+# Healthy means: execution_status is running, or updated_at is younger than
+# STALE_MINUTES. A long turn updates the record on every message, so the
+# running check also covers a turn that has not produced a message yet.
+#
+# When stale it dispatches auto-continue-ai-gd WITHOUT force_pin so the
+# resolver gets another chance, and fails the run so the stall is visible in
+# the Actions tab.
+#
+# Needs OPENHANDS_API_KEY (repository secret or variable).
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: "*/20 * * * *"
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -35,27 +41,51 @@ permissions:
   contents: read
   actions: write
 
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  STALE_MINUTES: "40"
+
 jobs:
   health:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Check the pinned conversation
+      - uses: actions/checkout@v4
+
+      - name: resolve the conversation the chain would continue
         env:
-          OH_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          CONV: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
-          STALE_MINUTES: "45"
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
         run: |
-          python3 - <<'PY'
+          set -u
+          : > /tmp/pin.env
+          if python3 resolve_ai_gd_conversation.py \
+               --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" --prefer-running \
+               --github-env /tmp/pin.env; then
+            cat /tmp/pin.env >> "$GITHUB_ENV"
+          else
+            echo "::warning::resolver failed; checking the pin instead"
+          fi
+          echo "checking ${OH_CONVERSATION_ID:-$PIN_LITERAL}"
+
+      - name: check the conversation record
+        env:
+          OH_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          CONV_IN: ${{ env.OH_CONVERSATION_ID }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          python3 - "${CONV_IN:-$PIN_LITERAL}" <<'PY'
           import datetime, json, os, sys, urllib.error, urllib.request
 
           KEY = os.environ["OH_KEY"]
           GH = os.environ["GH_TOKEN"]
           REPO = os.environ["REPO"]
-          CONV = os.environ["CONV"]
-          STALE = float(os.environ["STALE_MINUTES"]) * 60
+          CONV = sys.argv[1]
+          STALE = float(os.environ.get("STALE_MINUTES", "40")) * 60
+          BASE = os.environ.get("API_BASE", "https://app.all-hands.dev")
 
           def call(url, token, method="GET", body=None):
               data = json.dumps(body).encode() if body is not None else None
@@ -71,26 +101,45 @@ jobs:
                       return resp.status, (json.loads(raw) if raw.strip() else {})
               except urllib.error.HTTPError as exc:
                   return exc.code, {}
+              except Exception as exc:  # network hiccup is not a stall
+                  print("request failed: %s" % exc)
+                  return 0, {}
+
+          def revive(reason):
+              code, _ = call(
+                  "https://api.github.com/repos/%s/actions/workflows/"
+                  "auto-continue-ai-gd.yml/dispatches" % REPO,
+                  GH, "POST", {"ref": "main"})
+              print("%s -> dispatched auto-continue-ai-gd: HTTP %s" % (reason, code))
+              sys.exit(1)
 
           status, items = call(
-              "https://app.all-hands.dev/api/v1/app-conversations?ids=" + CONV, KEY)
-          if status != 200 or not items:
-              print("conversation %s not visible (HTTP %s)" % (CONV, status))
-              print("NOT dispatching: an auth or 404 error is not proof the chat is gone.")
+              BASE + "/api/v1/app-conversations?ids=" + CONV, KEY)
+          if status == 0:
+              print("could not reach the API; not dispatching")
               sys.exit(1)
+          if status != 200 or not items:
+              # 401/403 means the key is wrong, 404 means the chat is gone.
+              # Either way the chain cannot prompt, so let it re-resolve: the
+              # resolver hands over to a live chat when the pin is dead.
+              revive("conversation %s not visible (HTTP %s)" % (CONV, status))
+
           conv = items[0]
+          exec_status = (conv.get("execution_status") or "").lower()
+          sandbox = conv.get("sandbox_status")
           updated = datetime.datetime.fromisoformat(
               conv["updated_at"].replace("Z", "+00:00"))
-          age = (datetime.datetime.now(datetime.timezone.utc) - updated).total_seconds()
-          print("conversation %s: sandbox=%s execution=%s updated %.0fs ago" % (
-              CONV, conv.get("sandbox_status"), conv.get("execution_status"), age))
+          age = (datetime.datetime.now(datetime.timezone.utc)
+                 - updated).total_seconds()
+          print("conversation %s: sandbox=%s execution=%s updated %.0fs ago"
+                % (CONV, sandbox, exec_status, age))
+
+          if exec_status == "running":
+              print("healthy (a turn is running)")
+              sys.exit(0)
           if age <= STALE:
               print("healthy")
               sys.exit(0)
-          print("STALE: no update for %.0f min (limit %s)" % (age / 60, os.environ["STALE_MINUTES"]))
-          code, _ = call(
-              "https://api.github.com/repos/%s/actions/workflows/auto-continue-ai-gd.yml/dispatches" % REPO,
-              GH, "POST", {"ref": "main", "inputs": {"force_pin": "true"}})
-          print("dispatched auto-continue-ai-gd: HTTP %s" % code)
-          sys.exit(1)
+          revive("STALE: no update for %.0f min (limit %s)"
+                 % (age / 60, os.environ.get("STALE_MINUTES", "40")))
           PY
