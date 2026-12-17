@@ -1,0 +1,125 @@
+# Keep every AI-GD watchdog pointed at the conversation the user is actually in.
+#
+# WHY THIS EXISTS
+# auto-continue-ai-gd.yml resolves the newest live chat at run time, so it
+# follows a new chat with no commit. The other watchdogs cannot: they carry the
+# id as a literal (PIN_LITERAL / OH_CONVERSATION_ID / AI_GD_PINNED_CONVERSATION_ID).
+# When the user opens a new chat those literals keep pointing at the previous
+# one, and the fleet slowly splits: one workflow continues the new chat while
+# three others keep touching (and pin-selftest keeps failing on) the old one.
+#
+# This workflow closes that gap. Once an hour it asks the resolver which chat is
+# live, and if that chat is RUNNING - i.e. an agent is working in it right now,
+# which only happens for the chat the user opened - it rewrites the literals in
+# every AI-GD workflow plus .watchdog-pin and commits the result.
+#
+# HARD RULES
+#   * Only rewrite to a conversation whose execution_status is running. A PAUSED
+#     or unreachable id is never written: the pin must not move because of a
+#     transient API state.
+#   * Only replace the exact id strings. No regex over arbitrary text.
+#   * A failed push is a warning, never a red run: the pin is already correct in
+#     the resolver path, this workflow is the cleanup.
+#   * Never create a conversation or a sandbox.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+
+name: refresh-ai-gd-pin
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "13 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/refresh-ai-gd-pin.yml"
+
+concurrency:
+  group: refresh-ai-gd-pin
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: resolve the live AI-GD conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          OLD=$(head -1 .watchdog-pin 2>/dev/null | tr -d '[:space:]') || OLD=""
+          echo "pin on disk: ${OLD:-<none>}"
+          NEW=$(python3 resolve_ai_gd_conversation.py \
+                  --repo "$TARGET_REPO" --pinned "$OLD" --prefer-running \
+                  --github-env /tmp/pin.env 2>/dev/null | tail -1 | tr -d '[:space:]') || NEW=""
+          if ! printf '%s' "$NEW" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+            echo "::warning::resolver returned '${NEW:-<empty>}'; leaving every pin alone"
+            exit 0
+          fi
+          # Only a RUNNING conversation is written. That is the one an agent is
+          # executing in, which is the chat the user just opened.
+          STATUS=$(curl -sS --max-time 30 \
+            -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+            -H "Accept: application/json" \
+            "$API_BASE/api/v1/app-conversations?ids=$NEW" 2>/dev/null |
+            tr ',' '\n' | grep -m1 '"execution_status"' |
+            sed 's/.*"execution_status"[^"]*"//; s/".*//' | tr 'A-Z' 'a-z') || STATUS=""
+          echo "resolved $NEW (execution_status=${STATUS:-<unknown>})"
+          if [ "$STATUS" != "running" ]; then
+            echo "not running; pins stay on ${OLD:-<none>}"
+            exit 0
+          fi
+          echo "NEW=$NEW" >> "$GITHUB_ENV"
+          echo "OLD=$OLD" >> "$GITHUB_ENV"
+
+      - name: rewrite every AI-GD literal
+        run: |
+          set -u
+          [ -n "${NEW:-}" ] || { echo "nothing resolved"; exit 0; }
+          NEW_UNDASHED=$(printf '%s' "$NEW" | tr -d '-')
+          OLD="${OLD:-}"
+          changed=0
+          for f in .github/workflows/auto-continue-ai-gd.yml \
+                   .github/workflows/ai-gd-conversation-health.yml \
+                   .github/workflows/keep-alive-ping.yml \
+                   .github/workflows/ai-gd-supervisor.yml \
+                   .github/workflows/pin-selftest.yml \
+                   .github/workflows/continue-ai-gd-always.yml \
+                   .github/workflows/continue-ai-gd-backup.yml \
+                   .watchdog-pin; do
+            [ -f "$f" ] || continue
+            if [ -n "$OLD" ]; then
+              OLD_UNDASHED=$(printf '%s' "$OLD" | tr -d '-')
+              sed -i "s/${OLD}/${NEW}/g; s/${OLD_UNDASHED}/${NEW_UNDASHED}/g" "$f"
+            else
+              : > "$f"
+              printf '%s\n' "$NEW" > "$f"
+            fi
+            git diff --quiet -- "$f" || { echo "updated $f"; changed=1; }
+          done
+          if [ "$changed" = "0" ]; then
+            echo "every AI-GD pin already points at $NEW"
+            exit 0
+          fi
+          git config user.name "watchdog"
+          git config user.email "watchdog@users.noreply.github.com"
+          git add -A .github/workflows .watchdog-pin
+          git commit -q \
+            -m "watchdog: follow the live AI-GD conversation $NEW" \
+            -m "The resolver picked $NEW and its execution_status is running, so every AI-GD watchdog literal and .watchdog-pin now point at it. The previous pin was ${OLD:-<none>}."
+          git push -q origin HEAD:main || echo "::warning::pin commit not pushed; the resolver path is unaffected"
