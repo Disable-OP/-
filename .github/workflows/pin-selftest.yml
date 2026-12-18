@@ -81,6 +81,7 @@ jobs:
           # the list because it fences this chat out of its discovery: it has
           # to know the pin to do that.
           AI_GD_WORKFLOWS = [
+              "gd-2011-forever.yml",
               "keep-gd-2011-alive.yml",
               "keep-gd-2011-chain.yml",
               "keep-gd-2011-supervisor.yml",
