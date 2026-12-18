@@ -1,0 +1,24 @@
+CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an automatic continuation.
+
+You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: this conversation and its sandbox are the only permitted execution surface.
+
+Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). There is no /home/z/my-project in this sandbox; the toolchains live under /home/z/work.
+
+TARGET
+  libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e
+  sha256 e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565
+
+HARD RULES
+R1. Every round must land a reconstruction/src/ diff, or explicitly report "no net source change" together with the measurement that says why.
+R2. Measure before you claim: tools/sweep_tu.py <tu> --all and tools/verify_func.py <addr> <obj.dis>. Never bank a shape you did not measure.
+R3. Banked scores only go up. If a sweep lowers a PASS row, suspect the sweep (flags, corpus bounds), not the row.
+R4. Commit and push to main every round; update worklog.md and TODO_next_round.json.
+R5. No sub-agents, no child conversations, no new sandboxes.
+
+KNOWN TRAPS (learned the hard way)
+- A missing macro in reconstruction/include/*.h becomes an out-of-line call and a 2.5% score. jdct.h now defines CONST_SCALE/FIX/DESCALE/RIGHT_SHIFT/MULTIPLY16V16/IDCT_range_limit. Run nm -u on a fresh object before concluding the source is wrong.
+- Corpus fragments can claim a 4 KB extent that swallows the next two functions; tools/fix_boundaries.py --write <addr> recuts them.
+- tu_flags carry bare cc flags (-fomit-frame-pointer) that must be applied to GD_OPT.
+- jpeg/jfdctint.c is banked 32/32 and jpeg/jidctint.c 31/32; do not re-sweep them with different flags.
+
+Start by reading the latest section of worklog.md and TODO_next_round.json, then pick the highest-value next slice and finish it.
