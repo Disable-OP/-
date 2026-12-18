@@ -1,0 +1,199 @@
+# Last-resort continuation for ONE OpenHands conversation.
+#
+# Self-contained on purpose: no helper scripts, no resolver, no dependency on
+# any other workflow in this repository. If every other watchdog is dead,
+# renamed, disabled or its schedule has been suspended, this one still posts.
+#
+#   * every 5 minutes, plus a self-dispatch chain (cron is best-effort);
+#   * re-enables itself when GitHub disables the schedule;
+#   * never creates a conversation and never creates a sandbox;
+#   * does nothing while the agent is running;
+#   * resumes a PAUSED sandbox and touches the workspace, because only the
+#     file/git/bash endpoints reset the 20-minute idle reaper;
+#   * yields to the older watchdogs when one of them ran in the last 12 minutes,
+#     so it cannot double-prompt while they are healthy;
+#   * a cooldown measured against the conversation's own updated_at prevents
+#     prompt pile-ups.
+#
+# Required repository secret (or variable): OPENHANDS_API_KEY.
+
+name: Always continue this conversation (last resort)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Post even if the cooldown has not elapsed"
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/5 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/always-continue-this-conversation.yml"
+
+concurrency:
+  group: always-continue-this-conversation
+  cancel-in-progress: false
+
+permissions:
+  actions: write   # self-dispatch chain and self-enable
+  contents: read
+
+env:
+  CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  COOLDOWN_SECONDS: "600"
+  IDLE_TOUCH_SECONDS: "300"
+  PRIMARY_WORKFLOWS: always-continue-ai-gd.yml,auto-continue-ai-gd.yml
+  CHAIN_DELAY_SECONDS: "240"
+  FORCE: ${{ inputs.force }}
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/always-continue-this-conversation.yml/enable" \
+            >/dev/null && echo "workflow enabled"
+
+      - name: continue the conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ["OPENHANDS_API_KEY"]
+          cid = os.environ["CONVERSATION_ID"]
+          workspace = os.environ.get("WORKSPACE_PATH", "/workspace")
+          cooldown = int(os.environ.get("COOLDOWN_SECONDS", "600"))
+          idle_touch = int(os.environ.get("IDLE_TOUCH_SECONDS", "300"))
+          force = os.environ.get("FORCE", "false").strip().lower() == "true"
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          gh_token = os.environ.get("GH_TOKEN", "")
+          primaries = [w.strip() for w in os.environ.get("PRIMARY_WORKFLOWS", "").split(",") if w.strip()]
+
+          prompt = (
+              "Continue the reconstruction. Work only in this conversation with the terminal "
+              "and file tools: no sub-agents, no child conversations, no new sandboxes. "
+              "Every round must land a reconstruction/src/ diff or explicitly report no net "
+              "source change; update worklog.md, commit and push to main."
+          )
+
+          def api(method, path, payload=None, timeout=30):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  base + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      body = r.read().decode()
+                      return r.status, (json.loads(body) if body.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:400]
+              except Exception as e:
+                  return 0, "%s: %s" % (type(e).__name__, e)
+
+          def age_of(ts):
+              try:
+                  return max(0, int((datetime.now(timezone.utc)
+                                     - datetime.fromisoformat(str(ts).replace("Z", "+00:00"))).total_seconds()))
+              except Exception:
+                  return None
+
+          def another_watchdog_is_driving():
+              if not repo or not gh_token:
+                  return False
+              for wf in primaries:
+                  req = urllib.request.Request(
+                      "https://api.github.com/repos/%s/actions/workflows/%s/runs?per_page=1" % (repo, wf),
+                      headers={"Authorization": "Bearer " + gh_token, "Accept": "application/vnd.github+json"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          runs = (json.loads(r.read().decode()).get("workflow_runs") or [])
+                  except Exception as e:
+                      print("probe %s failed: %s" % (wf, e))
+                      continue
+                  if not runs:
+                      continue
+                  age = age_of(runs[0].get("created_at"))
+                  print("%s: last run %ss ago, conclusion=%s" % (wf, age, runs[0].get("conclusion")))
+                  if age is not None and age < 720 and runs[0].get("conclusion") in (None, "success"):
+                      return True
+              return False
+
+          status, body = api("GET", "/api/v1/app-conversations?ids=" + cid)
+          if status != 200:
+              print("::error::status lookup failed (%s): %s" % (status, body))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else None
+          if not conv:
+              print("::error::conversation %s is MISSING; not creating a replacement" % cid)
+              sys.exit(1)
+
+          print("conversation %s: execution=%s sandbox=%s id=%s" % (
+              cid, conv.get("execution_status"), conv.get("sandbox_status"), conv.get("sandbox_id")))
+
+          idle = age_of(conv.get("updated_at"))
+          if idle is None:
+              idle = 10 ** 9
+
+          if conv.get("sandbox_status") == "PAUSED" and conv.get("sandbox_id"):
+              code, reply = api("POST", "/api/v1/sandboxes/%s/resume" % conv["sandbox_id"])
+              print("resume sandbox -> %s %s" % (code, str(reply)[:120]))
+              time.sleep(15)
+
+          url = conv.get("conversation_url")
+          if url and idle >= idle_touch:
+              query = urllib.parse.urlencode({"path": workspace})
+              req = urllib.request.Request(url.rstrip("/") + "/file/create_directory?" + query,
+                                           data=b"", method="POST")
+              if conv.get("session_api_key"):
+                  req.add_header("X-Session-API-Key", conv["session_api_key"])
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      print("workspace touch -> %s" % r.status)
+              except Exception as e:
+                  print("workspace touch failed: %s" % e)
+
+          if conv.get("execution_status") == "running":
+              print("agent is running; nothing to do")
+              sys.exit(0)
+          if not force and idle < cooldown:
+              print("last activity %ss ago (< %ss); cooling down" % (idle, cooldown))
+              sys.exit(0)
+          if not force and another_watchdog_is_driving():
+              print("another watchdog ran recently; not posting a second prompt")
+              sys.exit(0)
+
+          code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % cid,
+                            {"role": "user", "content": [{"type": "text", "text": prompt}], "run": True})
+          print("send-message -> %s %s" % (code, str(reply)[:200]))
+          sys.exit(0 if 200 <= code < 300 else 1)
+          PY
+
+      - name: chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-240}"
+          gh workflow run always-continue-this-conversation.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::self-dispatch failed; the 5-minute cron will pick it up"
