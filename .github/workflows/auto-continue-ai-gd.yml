@@ -93,12 +93,12 @@ jobs:
               --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" --force \
               --github-env /tmp/pin.env
           else
-            # --prefer-running follows the chat an agent is working in right
-            # now; with nothing running it falls back to the newest live chat
-            # and then to the pin. That is what "always continue the
-            # conversation" means across sessions.
+            # --always-pinned keeps the pinned conversation for as long as it
+            # exists and only hands off when it is gone. Following the newest
+            # live chat is what made the chain continue a different chat than
+            # the one the user asked for.
             python3 resolve_ai_gd_conversation.py \
-              --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" --prefer-running \
+              --repo "$TARGET_REPO" --pinned "$PIN_LITERAL" --always-pinned \
               --github-env /tmp/pin.env
           fi
           cat /tmp/pin.env >> "$GITHUB_ENV"
@@ -116,9 +116,6 @@ jobs:
             --base-url "$API_BASE" \
             --conversation-id "$CONV" \
             --repo "$TARGET_REPO" \
-            --prefer-newest \
-            --discover \
-            --discover-wait 120 \
             --duration "$RUN_SECONDS" \
             --poll-seconds 10 \
             --idle-seconds 20 \
