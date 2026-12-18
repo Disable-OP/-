@@ -1,0 +1,217 @@
+# Supervisor for ONE OpenHands conversation (the GD 2.011 reconstruction chat).
+#
+# WHY THIS EXISTS
+# keep-gd-2011-alive.yml is the primary keeper, but it is a CHAIN: each run
+# dispatches the next one. A chain is only as good as its last dispatch - a
+# cancelled run, a failed dispatch, a workflow disabled from the UI, or a
+# runner outage breaks it and nothing continues the chat until someone looks.
+# The existing guard/sentinel/health workflows notice that, but every one of
+# them ultimately re-dispatches the same chain, so they inherit the same
+# single point of failure.
+#
+# This workflow is deliberately NOT a chain first. Its driver is the schedule
+# (every 10 minutes) and the chain is only an accelerator: if a dispatch fails,
+# the next cron tick still runs. That makes "always" independent of any one
+# run succeeding.
+#
+# It also yields: if the primary keeper (or the discovery backstop) started a
+# run in the last YIELD_SECONDS, this workflow does nothing but exit. So it
+# cannot double-prompt while the primary is healthy; it only takes over when
+# the primary has actually gone quiet.
+#
+# Hard rules (same as every other watchdog here):
+#   * never create a conversation, never create a sandbox;
+#   * never prompt while execution_status is running;
+#   * resume a PAUSED sandbox and touch the workspace before prompting,
+#     because only the file/git/bash endpoints reset the 20-minute reaper;
+#   * fail the run (red) when the API key is rejected or the conversation is
+#     MISSING, instead of passing silently.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+# Optional repository variable: AI_GD_CONVERSATION_ID to move the pin.
+
+name: GD 2.011 supervisor (cron-driven, yields to the primary)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Prompt even if the cooldown has not elapsed"
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/10 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/keep-gd-2011-supervisor.yml"
+
+concurrency:
+  group: keep-gd-2011-supervisor
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  API_BASE: https://app.all-hands.dev
+  WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
+  COOLDOWN_SECONDS: "600"
+  IDLE_TOUCH_SECONDS: "300"
+  YIELD_SECONDS: "600"
+  PRIMARY_WORKFLOWS: "keep-gd-2011-alive.yml,auto-continue-ai-gd.yml"
+
+jobs:
+  supervise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/keep-gd-2011-supervisor.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: Continue the conversation
+        env:
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ["OPENHANDS_API_KEY"]
+          cid = os.environ["CONVERSATION_ID"]
+          workspace = os.environ.get("WORKSPACE_PATH", "/workspace")
+          cooldown = int(os.environ.get("COOLDOWN_SECONDS", "600"))
+          idle_touch = int(os.environ.get("IDLE_TOUCH_SECONDS", "300"))
+          yield_seconds = int(os.environ.get("YIELD_SECONDS", "600"))
+          force = os.environ.get("FORCE", "false").strip().lower() == "true"
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          gh_token = os.environ.get("GH_TOKEN", "")
+          primaries = [w.strip() for w in os.environ.get("PRIMARY_WORKFLOWS", "").split(",") if w.strip()]
+
+          prompt = (
+              "CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an "
+              "automatic continuation. Same agent, same conversation, same workspace "
+              "(/workspace/project/AI-GD-2.011-Reconstruction). No sub-agents, no child "
+              "conversations, no new sandboxes. Read the latest section of worklog.md and "
+              "TODO_next_round.json first. Every round must land a reconstruction/src/ diff "
+              "or explicitly report no net source change with the measurement that says why. "
+              "Measure before claiming (tools/sweep_tu.py, tools/verify_func.py), banked "
+              "scores only go up, then commit and push to main."
+          )
+
+          def api(method, path, payload=None, timeout=40):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  base + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      body = r.read().decode()
+                      return r.status, (json.loads(body) if body.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:400]
+              except Exception as e:
+                  return 0, "%s: %s" % (type(e).__name__, e)
+
+          def age_of(ts):
+              try:
+                  return max(0, int((datetime.now(timezone.utc)
+                                     - datetime.fromisoformat(str(ts).replace("Z", "+00:00"))).total_seconds()))
+              except Exception:
+                  return None
+
+          def primary_is_driving():
+              """True when another GD watchdog started a run recently."""
+              if not repo or not gh_token:
+                  return False
+              for wf in primaries:
+                  url = ("https://api.github.com/repos/%s/actions/workflows/%s/runs?per_page=1"
+                         % (repo, wf))
+                  req = urllib.request.Request(
+                      url, headers={"Authorization": "Bearer " + gh_token,
+                                    "Accept": "application/vnd.github+json"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          runs = json.loads(r.read().decode()).get("workflow_runs") or []
+                  except Exception as e:
+                      print("probe %s failed: %s" % (wf, e))
+                      continue
+                  if not runs:
+                      continue
+                  age = age_of(runs[0].get("created_at"))
+                  print("%s: last run %ss ago, status=%s conclusion=%s"
+                        % (wf, age, runs[0].get("status"), runs[0].get("conclusion")))
+                  if age is not None and age < yield_seconds and runs[0].get("status") in ("in_progress", "queued"):
+                      return True
+              return False
+
+          status, body = api("GET", "/api/v1/app-conversations?ids=" + cid)
+          if status == 401:
+              print("::error::OPENHANDS_API_KEY is rejected (401); rotate the secret")
+              sys.exit(1)
+          if status != 200:
+              print("::error::status lookup failed (%s): %s" % (status, body))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else None
+          if not conv:
+              print("::error::conversation %s is MISSING; not creating a replacement" % cid)
+              sys.exit(1)
+
+          print("conversation %s: execution=%s sandbox=%s id=%s"
+                % (cid, conv.get("execution_status"), conv.get("sandbox_status"), conv.get("sandbox_id")))
+
+          idle = age_of(conv.get("updated_at"))
+          if idle is None:
+              idle = 10 ** 9
+
+          if conv.get("sandbox_status") == "PAUSED" and conv.get("sandbox_id"):
+              code, reply = api("POST", "/api/v1/sandboxes/%s/resume" % conv["sandbox_id"])
+              print("resume sandbox -> %s %s" % (code, str(reply)[:120]))
+              time.sleep(15)
+
+          url = conv.get("conversation_url")
+          if url and idle >= idle_touch:
+              query = urllib.parse.urlencode({"path": workspace})
+              req = urllib.request.Request(url.rstrip("/") + "/file/create_directory?" + query,
+                                           data=b"", method="POST")
+              if conv.get("session_api_key"):
+                  req.add_header("X-Session-API-Key", conv["session_api_key"])
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      print("workspace touch -> %s" % r.status)
+              except Exception as e:
+                  print("workspace touch failed: %s" % e)
+
+          if conv.get("execution_status") == "running":
+              print("agent is running; nothing to do")
+              sys.exit(0)
+          if not force and idle < cooldown:
+              print("last activity %ss ago (< %ss); cooling down" % (idle, cooldown))
+              sys.exit(0)
+          if not force and primary_is_driving():
+              print("the primary keeper is running; yielding")
+              sys.exit(0)
+
+          code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % cid,
+                            {"role": "user", "content": [{"type": "text", "text": prompt}], "run": True})
+          print("send-message -> %s %s" % (code, str(reply)[:200]))
+          sys.exit(0 if 200 <= code < 300 else 1)
+          PY
