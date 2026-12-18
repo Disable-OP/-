@@ -108,8 +108,11 @@ jobs:
               "spawn sub-agents, child conversations, or new sandboxes: this conversation and "
               "its sandbox are the only permitted execution surface.\n\n"
               "Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo "
-              "Disable-OP/AI-GD-2.011-Reconstruction, branch main). There is no "
-              "/home/z/my-project in this sandbox; the toolchains live under /home/z/work.\n\n"
+              "Disable-OP/AI-GD-2.011-Reconstruction, branch main). The workspace root is "
+              "/workspace, not /home/z: there is no /home/z in this sandbox. The NDK r8d "
+              "cc1plus/objdump and i386 qemu live under the repo; run "
+              "bash scripts/bootstrap_env.sh and pip install capstone pyyaml once per fresh "
+              "sandbox.\n\n"
               "TARGET: libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e, sha256 "
               "e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565\n\n"
               "HARD RULES\n"
@@ -240,10 +243,39 @@ jobs:
               print("the pinned keeper ran recently; yielding this cycle")
               sys.exit(0)
 
-          code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % cid,
-                            {"role": "user", "content": [{"type": "text", "text": prompt}], "run": True})
-          print("send-message to %s -> %s %s" % (cid, code, str(reply)[:200]))
-          sys.exit(0 if 200 <= code < 300 else 1)
+          def post(target):
+              code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % target,
+                                {"role": "user", "content": [{"type": "text", "text": prompt}],
+                                 "run": True})
+              print("send-message to %s -> %s %s" % (target, code, str(reply)[:200]))
+              return code
+
+          code = post(cid)
+          if code == 409:
+              print("send-message says a turn is already running; nothing to do")
+              sys.exit(0)
+          if code in (400, 404):
+              # the pinned conversation may be gone or wedged: fall back to the newest live one
+              alt = newest_live()
+              if alt and alt.get("id") != cid:
+                  print("falling back to %s" % alt.get("id"))
+                  cid = alt["id"]
+                  code = post(cid)
+          if not (200 <= code < 300):
+              sys.exit(1)
+
+          # Confirm the message actually started a turn; a 2xx with a paused agent is not
+          # a continuation.  Retry once, then let the chain try again in a few minutes.
+          for attempt in range(2):
+              time.sleep(45)
+              conv = fetch(cid) or {}
+              state = conv.get("execution_status")
+              print("after %ds: execution=%s sandbox=%s" % (45 * (attempt + 1), state,
+                                                            conv.get("sandbox_status")))
+              if state == "running":
+                  sys.exit(0)
+          print("::warning::message accepted but the agent did not start; the chain will retry")
+          sys.exit(0)
           PY
 
       - name: chain the next cycle
