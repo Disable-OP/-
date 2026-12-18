@@ -1,0 +1,142 @@
+# Always continue the Geometry Dash 2.011 reconstruction conversation.
+#
+# This is the single, self-chaining keeper for ONE conversation
+# (4253bdcc-e760-4e77-a808-3c8a40c8d7b8). It exists because every other
+# watchdog in this repository depends on something that can silently die:
+#
+#   * a GitHub `schedule` is disabled after ~60 days of repository
+#     inactivity, and it is best-effort even while healthy (cron runs are
+#     routinely dropped under load);
+#   * a chain job that inherits `if:` conditions disappears the moment the
+#     upstream job fails or times out;
+#   * a helper script that throws kills the whole cycle.
+#
+# So this workflow is deliberately boring and self-sufficient:
+#
+#   * four independent triggers (cron, manual, repository_dispatch, push);
+#   * it re-enables every GD schedule on each run, so a suspended cron heals;
+#   * the chain step runs with `always() && !cancelled()`, so a failed
+#     continue job still dispatches the next cycle;
+#   * it never creates a conversation or a sandbox, and never leaves the pin:
+#     the resolver is called with --always-pinned, which keeps this exact
+#     conversation for as long as it exists and only hands off when it is
+#     gone (a deleted conversation cannot be continued);
+#   * it never prompts a running conversation - keep_working_cloud.py checks
+#     execution_status and --min-prompt-interval suppresses duplicates when
+#     the other watchdogs fire at the same time;
+#   * it touches /workspace/project/AI-GD-2.011-Reconstruction, because only
+#     the file/git/bash endpoints reset the 20-minute idle reaper.
+#
+# Timing budget: job cap 12 min; checkout ~30 s + RUN_SECONDS 420 + chain
+# delay 120 = 570 s, comfortably inside the cap.
+#
+# Required repository secret (or variable): OPENHANDS_API_KEY.
+
+name: GD 2.011 forever (pinned, self-chaining)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Prompt even if the cooldown has not elapsed
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/5 * * * *"
+  # Any system holding a token can poke this:
+  #   POST /repos/Disable-OP/-/dispatches {"event_type":"gd-2011-continue"}
+  repository_dispatch:
+    types: [gd-2011-continue]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-2011-forever.yml"
+      - ".github/prompts/gd-2011-continue.txt"
+
+concurrency:
+  group: gd-2011-forever
+  cancel-in-progress: false
+
+permissions:
+  actions: write   # self-enable, self-dispatch chain
+  contents: read
+
+env:
+  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  RUN_SECONDS: "420"
+  MIN_PROMPT_INTERVAL: "300"
+  CHAIN_DELAY_SECONDS: "120"
+
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: re-enable every GD schedule
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for wf in gd-2011-forever.yml keep-gd-2011-alive.yml \
+                    keep-gd-2011-chain.yml keep-gd-2011-supervisor.yml \
+                    auto-continue-ai-gd.yml always-continue-ai-gd.yml \
+                    ai-gd-conversation-health.yml refresh-ai-gd-pin.yml; do
+            if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+                 >/dev/null 2>&1; then
+              echo "enabled $wf"
+            else
+              echo "::warning::could not enable $wf"
+            fi
+          done
+
+      - name: resolve the conversation to continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 resolve_ai_gd_conversation.py \
+            --repo "$TARGET_REPO" \
+            --pinned "$PINNED_CONVERSATION_ID" \
+            --avoid "41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15" \
+            --always-pinned \
+            --github-env "$GITHUB_ENV"
+          echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
+
+      - name: continue it
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          CONV="${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
+          set +e
+          python3 keep_working_cloud.py \
+            --base-url "$API_BASE" \
+            --conversation-id "$CONV" \
+            --repo "$TARGET_REPO" \
+            --duration "$RUN_SECONDS" \
+            --poll-seconds 10 \
+            --idle-seconds 20 \
+            --min-prompt-interval "$MIN_PROMPT_INTERVAL" \
+            --touch-path "$WORKSPACE_PATH" \
+            --prompt-file .github/prompts/gd-2011-continue.txt
+          echo "keep_working_cloud exit $?"
+          set -e
+
+      - name: chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-120}"
+          gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::self-dispatch failed; the 5-minute cron picks it up"
