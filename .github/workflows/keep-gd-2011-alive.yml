@@ -53,6 +53,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Report conversation and sandbox status
+        timeout-minutes: 3
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
@@ -65,13 +66,14 @@ jobs:
           python3 keep_working_cloud.py \
             --check \
             --auth-backoff 0 \
-            --discover-wait 120 \
+            --discover-wait 60 \
             --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --prompt-file .github/prompts/gd-2011-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Keep the conversation running
         if: always()
+        timeout-minutes: 11
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
@@ -82,12 +84,12 @@ jobs:
             exit 0
           fi
           python3 keep_working_cloud.py \
-            --duration 720 \
+            --duration 600 \
             --poll-seconds 10 \
             --idle-seconds 20 \
             --min-prompt-interval 60 \
             --auth-backoff 600 \
-            --discover-wait 120 \
+            --discover-wait 60 \
             --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
             --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
             --prompt-file .github/prompts/gd-2011-continue.txt

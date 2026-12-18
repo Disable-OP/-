@@ -1,0 +1,145 @@
+# Successor run for the GD 2.011 primary keeper.
+#
+# Target: OpenHands conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8, repo
+# Disable-OP/AI-GD-2.011-Reconstruction.  This file never names the chat itself;
+# it only re-arms the keeper that does.
+#
+# The primary (keep-gd-2011-alive.yml) dispatches its own successor from a
+# `chain` job that needs the 12-minute poll job to finish.  That job can be
+# killed at its `timeout-minutes`, and a killed job skips `chain` -- the
+# watchdog then dies silently while the sandbox is reaped.  This workflow is
+# the same link in the chain, triggered by run *completion* instead of by job
+# completion, so a timeout or a crash still hands over to a fresh run.
+#
+#   * fires on every completed run of the primary, whatever the conclusion;
+#   * does nothing when the finished run already dispatched a successor
+#     (the normal case), so the two mechanisms never double-dispatch;
+#   * does nothing after a rapid failure (a bad secret, a broken file): the
+#     */30 schedule and keep-gd-2011-supervisor.yml retry, and we avoid
+#     burning a run every few seconds;
+#   * re-enables the primary first, because a schedule disabled by the 60-day
+#     inactivity rule would otherwise make every dispatch a no-op;
+#   * never creates a conversation and never creates a sandbox.
+#
+# Required repository secret: none (uses the workflow's own GITHUB_TOKEN).
+
+name: GD 2.011 chain (successor for the primary keeper)
+
+on:
+  workflow_run:
+    workflows: ["Keep the GD 2.011 reconstruction conversation alive"]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: keep-gd-2011-chain
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  PRIMARY: keep-gd-2011-alive.yml
+  # A run that died this fast did not poll; do not chain off it.
+  MIN_RUN_SECONDS: "120"
+
+jobs:
+  chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Hand over to a fresh primary run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || '' }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
+          STARTED_AT: ${{ github.event.workflow_run.run_started_at || '' }}
+          REF: ${{ github.event.workflow_run.head_branch || 'main' }}
+        run: |
+          set -u
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth="Authorization: Bearer ${GH_TOKEN}"
+
+          code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
+            -H "$auth" -H "Accept: application/vnd.github+json" \
+            "${api}/actions/workflows/${PRIMARY}/enable") || code=000
+          echo "enable ${PRIMARY}: HTTP ${code}"
+
+          python3 - <<'PY'
+          import json, os, sys, urllib.request
+          from datetime import datetime, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          primary = os.environ["PRIMARY"]
+          run_id = os.environ.get("RUN_ID", "").strip()
+          conclusion = os.environ.get("CONCLUSION", "").strip()
+          started = os.environ.get("STARTED_AT", "").strip()
+          min_seconds = int(os.environ.get("MIN_RUN_SECONDS", "120"))
+          ref = os.environ.get("REF", "main") or "main"
+
+          def call(method, path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  "https://api.github.com" + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + token,
+                           "Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = r.read().decode()
+                  return r.status, (json.loads(body) if body.strip() else None)
+
+          def parse(ts):
+              try:
+                  return datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+              except Exception:
+                  return None
+
+          def dispatch():
+              code, _ = call("POST",
+                             "/repos/%s/actions/workflows/%s/dispatches" % (repo, primary),
+                             {"ref": ref})
+              print("dispatch %s on %s: HTTP %s" % (primary, ref, code))
+              return 200 <= code < 300
+
+          # Manual run: always hand over, nothing to compare against.
+          if not run_id:
+              sys.exit(0 if dispatch() else 1)
+
+          code, body = call("GET", "/repos/%s/actions/workflows/%s/runs?per_page=8"
+                                   % (repo, primary))
+          if code != 200:
+              print("::error::cannot list primary runs (HTTP %s)" % code)
+              sys.exit(1)
+          runs = (body or {}).get("workflow_runs") or []
+
+          # A successor already exists when a run newer than this one is queued
+          # or running -- that is the in-workflow chain job doing its job.
+          started_dt = parse(started)
+          for r in runs:
+              if str(r.get("id")) == run_id:
+                  continue
+              created = parse(r.get("created_at"))
+              if started_dt and created and created < started_dt:
+                  continue
+              if r.get("status") in ("queued", "in_progress", "waiting", "requested", "pending"):
+                  print("successor run %s already %s; nothing to do"
+                        % (r.get("id"), r.get("status")))
+                  sys.exit(0)
+
+          # Rapid failure: do not spin. The schedule and the supervisor retry.
+          if conclusion in ("failure", "cancelled") and started_dt:
+              ended = parse(runs[0].get("updated_at")) if runs else None
+              for r in runs:
+                  if str(r.get("id")) == run_id:
+                      ended = parse(r.get("updated_at"))
+              if ended:
+                  lived = (ended - started_dt).total_seconds()
+                  if lived < min_seconds:
+                      print("last run lived %ss (< %ss) and ended %s; "
+                            "leaving the retry to the schedule" % (int(lived), min_seconds, conclusion))
+                      sys.exit(0)
+
+          sys.exit(0 if dispatch() else 1)
+          PY

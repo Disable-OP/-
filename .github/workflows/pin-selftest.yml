@@ -77,15 +77,19 @@ jobs:
           # The workflows that are supposed to carry the literal.  Listed
           # explicitly: a new watchdog has to be added here on purpose, and a
           # rename shows up as a missing file instead of being skipped.
+          # Every file below must carry PIN_LITERAL.  keep-working.yml is in
+          # the list because it fences this chat out of its discovery: it has
+          # to know the pin to do that.
           AI_GD_WORKFLOWS = [
-              "keep-working-ai-gd.yml",
+              "keep-gd-2011-alive.yml",
+              "keep-gd-2011-chain.yml",
+              "keep-gd-2011-supervisor.yml",
               "always-continue-ai-gd.yml",
-              "continue-ai-gd-always.yml",
-              "continue-ai-gd-backup.yml",
-              "conversation-liveness.yml",
-              "keep-alive-ping.yml",
+              "auto-continue-ai-gd.yml",
               "ai-gd-supervisor.yml",
-              "pin-guard.yml",
+              "ai-gd-conversation-health.yml",
+              "keep-alive-ping.yml",
+              "keep-working.yml",
               "pin-selftest.yml",
           ]
 
@@ -101,10 +105,15 @@ jobs:
                   rows.append((name, "MISSING", "-"))
                   continue
               text = open(path, encoding="utf-8", errors="replace").read()
+              # Ids on an AVOID/fence line are chats this workflow must NOT
+              # drive; seeing them there is the point, not drift.
+              scanned = "\n".join(
+                  line for line in text.splitlines()
+                  if "AVOID" not in line.upper())
               ids = {norm(x) for x in re.findall(
                   r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                   r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", text)}
-              ids |= {norm(x) for x in re.findall(r"\b[0-9a-f]{32}\b", text)}
+              ids |= {norm(x) for x in re.findall(r"\b[0-9a-f]{32}\b", scanned)}
               ids.discard("")
               foreign = sorted(i for i in ids if i not in (norm(PIN), norm(AVOID)))
               if norm(PIN) not in ids:
@@ -115,6 +124,16 @@ jobs:
                   problems.append(f"{name}: carries foreign conversation id(s) {foreign}")
               rows.append((name, "ok" if norm(PIN) in ids and not foreign else "DRIFT",
                            ",".join(foreign) or "-"))
+
+          # ---- 1b. the pin file agrees ---------------------------------------
+          try:
+              pinned = norm(open(".watchdog-pin", encoding="utf-8").read())
+          except OSError:
+              pinned = ""
+          if pinned != norm(PIN):
+              problems.append(".watchdog-pin does not hold the pin (%r)" % pinned)
+          else:
+              rows.append((".watchdog-pin", "ok", "-"))
 
           # ---- 2. the pin resolves to a live chat for TARGET_REPO ------------
           api_state = "skipped (no OPENHANDS_API_KEY)"
