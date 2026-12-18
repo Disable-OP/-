@@ -3,13 +3,14 @@
 # Self-contained on purpose: no checkout, no helper scripts, no dependency on
 # any other workflow in this repository. If keep_working_cloud.py,
 # resolve_ai_gd_conversation.py, the pin file or the primary watchdog are
-# broken, renamed or disabled, this workflow still finds the live conversation
+# broken, renamed or disabled, this workflow still finds the pinned conversation
 # for the repository and continues it.
 #
-#   * resolves the target on every run: the newest conversation for
-#     --repo whose sandbox is RUNNING/STARTING/RESUMING wins, so a new chat is
-#     followed automatically; otherwise the pin (repository variable, then
-#     .watchdog-pin, then the default) is used;
+#   * resolves the target on every run: the pin (repository variable, then the
+#     default id) wins while that conversation still exists, whatever its
+#     sandbox status; discovery only replaces a pin that is gone entirely. A
+#     "follow the newest chat" rule is what once made a watchdog continue the
+#     wrong conversation, so it is not used here;
 #   * never creates a conversation and never creates a sandbox;
 #   * does nothing while the agent is running;
 #   * resumes a PAUSED sandbox and touches the workspace, because only the
@@ -139,15 +140,18 @@ jobs:
                        if c.get("selected_repository") == repo and c.get("id") not in avoid]
               live = {"RUNNING", "STARTING", "RESUMING"}
               undashed_pin = pinned.replace("-", "")
+              # The pin wins whenever it still exists, whatever its sandbox
+              # status: a "newest live chat" rule is what once made a watchdog
+              # continue the wrong conversation. Discovery only replaces a pin
+              # that is gone entirely.
+              for c in items:
+                  if undashed_pin and c.get("id") == undashed_pin:
+                      return c
               for want_live in (True, False):
                   pool = [c for c in items if (c.get("sandbox_status") in live) == want_live]
-                  if not pool:
-                      continue
-                  for c in pool:
-                      if undashed_pin and c.get("id") == undashed_pin:
-                          return c
-                  pool.sort(key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""), reverse=True)
-                  return pool[0]
+                  if pool:
+                      pool.sort(key=lambda c: str(c.get("updated_at") or c.get("created_at") or ""), reverse=True)
+                      return pool[0]
               return None
 
           def another_watchdog_is_driving():
