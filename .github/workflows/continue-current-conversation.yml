@@ -239,9 +239,10 @@ jobs:
           if not force and idle < cooldown:
               print("last activity %ss ago (< %ss); cooling down" % (idle, cooldown))
               sys.exit(0)
-          if not force and primary_is_driving():
-              print("the pinned keeper ran recently; yielding this cycle")
-              sys.exit(0)
+          # The cooldown above is the only gate.  Yielding to a "primary" that merely
+          # ran (and may have found nothing to do) would starve this fallback forever:
+          # whichever keeper prompts first resets updated_at and the other one skips.
+          primary_is_driving()
 
           def post(target):
               code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % target,
