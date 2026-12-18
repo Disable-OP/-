@@ -72,7 +72,7 @@ jobs:
             --repo "$TARGET_REPO" \
             --pinned "$PINNED_CONVERSATION_ID" \
             --avoid "$AVOID_CONVERSATIONS" \
-            --prefer-running \
+            --always-pinned \
             --github-env "$GITHUB_ENV"
           echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
 
