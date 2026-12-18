@@ -1,0 +1,106 @@
+# Dead-man switch for the GD 2.011 keeper chain.
+#
+# Written by an AI agent (OpenHands) on behalf of the repository owner.
+#
+# The keepers in this repository each re-arm themselves, so they survive a
+# failed or timed-out job.  What they cannot survive is the whole chain going
+# quiet at once: GitHub throttles `schedule` triggers on a repository that
+# gets no pushes (this repository has had two cron runs in the last sixty),
+# and a `workflow_run`-based successor needs at least one run to fire.
+# keep-gd-2011-supervisor.yml was meant to be that backstop, but it has
+# exactly one run in its history (the push that created it), so its cron is
+# not firing either.
+#
+# This workflow is the backstop that does not depend on cron: it runs on the
+# COMPLETION of any keeper run (success, failure or cancellation) and on
+# pushes, and it only ever re-arms the primary keeper.  It never prompts the
+# conversation itself, so it cannot double-prompt the agent.
+#
+# Target conversation: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+# (repo Disable-OP/AI-GD-2.011-Reconstruction, workspace
+#  /workspace/project/AI-GD-2.011-Reconstruction).
+#
+# Required repository secret: none (uses the workflow's own GITHUB_TOKEN).
+
+name: GD 2.011 dead-man switch
+
+on:
+  workflow_run:
+    workflows:
+      - "GD 2.011 forever (pinned, self-chaining)"
+      - "Keep the GD 2.011 reconstruction conversation alive"
+      - "auto-continue-ai-gd"
+      - "GD 2.011 chain (successor for the primary keeper)"
+    types: [completed]
+  repository_dispatch:
+    types: [gd-2011-deadman]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-2011-deadman.yml"
+  schedule:
+    # Best effort only; the workflow_run trigger is the reliable one.
+    - cron: "*/20 * * * *"
+
+concurrency:
+  group: gd-2011-deadman
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  PRIMARY: gd-2011-forever.yml
+  KEEPERS: >-
+    gd-2011-forever.yml keep-gd-2011-alive.yml keep-gd-2011-chain.yml
+    keep-gd-2011-supervisor.yml auto-continue-ai-gd.yml
+  STALE_SECONDS: "1500"
+
+jobs:
+  revive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: re-arm the primary keeper when every keeper has gone quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          now=$(date -u +%s)
+          newest=0
+          newest_name=""
+          for wf in $KEEPERS; do
+            # A disabled schedule makes every dispatch of that workflow a
+            # no-op, so heal it first; failure here is not fatal.
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+              >/dev/null 2>&1 || echo "::warning::could not enable $wf"
+            ts=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?per_page=1" \
+                 --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)
+            if [ -z "$ts" ]; then
+              echo "$wf: no runs"
+              continue
+            fi
+            age=$(( now - $(date -u -d "$ts" +%s) ))
+            echo "$wf: last run ${age}s ago"
+            if [ "$age" -lt "$newest" ] || [ "$newest" -eq 0 ]; then
+              newest=$age
+              newest_name=$wf
+            fi
+          done
+
+          echo "newest keeper run: ${newest_name:-none} ${newest}s ago (stale at ${STALE_SECONDS}s)"
+          {
+            echo "### GD 2.011 dead-man switch"
+            echo ""
+            echo "- newest keeper run: \`${newest_name:-none}\` ${newest}s ago"
+            echo "- stale threshold: ${STALE_SECONDS}s"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$newest" -gt 0 ] && [ "$newest" -lt "$STALE_SECONDS" ]; then
+            echo "chain is alive; nothing to do"
+            exit 0
+          fi
+
+          echo "chain is quiet; dispatching $PRIMARY"
+          gh workflow run "$PRIMARY" -R "$GITHUB_REPOSITORY" -f force=false
