@@ -95,6 +95,7 @@ jobs:
           OLD="${OLD:-}"
           changed=0
           for f in .github/workflows/auto-continue-ai-gd.yml \
+                   .github/workflows/gd-2011-forever.yml \
                    .github/workflows/ai-gd-conversation-health.yml \
                    .github/workflows/keep-alive-ping.yml \
                    .github/workflows/ai-gd-supervisor.yml \
