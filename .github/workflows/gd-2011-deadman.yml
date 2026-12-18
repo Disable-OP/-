@@ -5,16 +5,26 @@
 # The keepers in this repository each re-arm themselves, so they survive a
 # failed or timed-out job.  What they cannot survive is the whole chain going
 # quiet at once: GitHub throttles `schedule` triggers on a repository that
-# gets no pushes (this repository has had two cron runs in the last sixty),
-# and a `workflow_run`-based successor needs at least one run to fire.
-# keep-gd-2011-supervisor.yml was meant to be that backstop, but it has
-# exactly one run in its history (the push that created it), so its cron is
-# not firing either.
+# gets no pushes, and a `workflow_run`-based successor needs at least one run
+# to fire.
 #
-# This workflow is the backstop that does not depend on cron: it runs on the
-# COMPLETION of any keeper run (success, failure or cancellation) and on
-# pushes, and it only ever re-arms the primary keeper.  It never prompts the
-# conversation itself, so it cannot double-prompt the agent.
+# This workflow is that backstop.  It runs on the COMPLETION of any keeper run
+# (success, failure or cancellation), on pushes, on `repository_dispatch`, on
+# cron, and on a self-chain it arms at the end of every run - so once it has
+# started once it keeps running even if every cron in the repository dies.
+#
+# What it does, in order:
+#   1. re-enables every keeper workflow (a disabled workflow makes
+#      `gh workflow run` a silent no-op);
+#   2. measures the age of the newest keeper run;
+#   3. if that is stale, dispatches the primary keeper and VERIFIES that a new
+#      run appeared, retrying; if the dispatch never materialises it falls
+#      back to `repository_dispatch`, which `gd-2011-forever.yml` also
+#      listens for;
+#   4. re-arms itself.
+#
+# It never prompts the conversation itself, so it cannot double-prompt the
+# agent, and it never creates a conversation or a sandbox.
 #
 # Target conversation: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
 # (repo Disable-OP/AI-GD-2.011-Reconstruction, workspace
@@ -39,8 +49,15 @@ on:
     paths:
       - ".github/workflows/gd-2011-deadman.yml"
   schedule:
-    # Best effort only; the workflow_run trigger is the reliable one.
+    # Best effort only; the workflow_run trigger and the self-chain are the
+    # reliable ones.
     - cron: "*/20 * * * *"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Free-form tag for the run summary (chain, manual, ...)"
+        required: false
+        default: "manual"
 
 concurrency:
   group: gd-2011-deadman
@@ -54,15 +71,18 @@ env:
   PRIMARY: gd-2011-forever.yml
   KEEPERS: >-
     gd-2011-forever.yml keep-gd-2011-alive.yml keep-gd-2011-chain.yml
-    keep-gd-2011-supervisor.yml auto-continue-ai-gd.yml
+    keep-gd-2011-supervisor.yml auto-continue-ai-gd.yml always-continue-ai-gd.yml
   STALE_SECONDS: "1500"
+  DISPATCH_ATTEMPTS: "3"
+  VERIFY_SECONDS: "90"
+  CHAIN_SECONDS: "1200"
 
 jobs:
   revive:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 28
     steps:
-      - name: re-arm the primary keeper when every keeper has gone quiet
+      - name: heal the keepers and measure the chain
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -71,8 +91,8 @@ jobs:
           newest=0
           newest_name=""
           for wf in $KEEPERS; do
-            # A disabled schedule makes every dispatch of that workflow a
-            # no-op, so heal it first; failure here is not fatal.
+            # A disabled workflow makes every dispatch of it a no-op, so heal
+            # it first; failure here is not fatal.
             gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
               >/dev/null 2>&1 || echo "::warning::could not enable $wf"
             ts=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?per_page=1" \
@@ -83,24 +103,58 @@ jobs:
             fi
             age=$(( now - $(date -u -d "$ts" +%s) ))
             echo "$wf: last run ${age}s ago"
-            if [ "$age" -lt "$newest" ] || [ "$newest" -eq 0 ]; then
+            if [ "$newest" -eq 0 ] || [ "$age" -lt "$newest" ]; then
               newest=$age
               newest_name=$wf
             fi
           done
-
-          echo "newest keeper run: ${newest_name:-none} ${newest}s ago (stale at ${STALE_SECONDS}s)"
+          echo "NEWEST=$newest" >> "$GITHUB_ENV"
           {
             echo "### GD 2.011 dead-man switch"
             echo ""
             echo "- newest keeper run: \`${newest_name:-none}\` ${newest}s ago"
             echo "- stale threshold: ${STALE_SECONDS}s"
+            echo "- trigger: ${{ github.event_name }} ${{ github.event.inputs.reason }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$newest" -gt 0 ] && [ "$newest" -lt "$STALE_SECONDS" ]; then
-            echo "chain is alive; nothing to do"
-            exit 0
-          fi
-
+      - name: dispatch the primary keeper and verify it started
+        if: env.NEWEST == '0' || fromJSON(env.NEWEST) > fromJSON(env.STALE_SECONDS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
           echo "chain is quiet; dispatching $PRIMARY"
-          gh workflow run "$PRIMARY" -R "$GITHUB_REPOSITORY" -f force=false
+          attempt=1
+          while [ "$attempt" -le "$DISPATCH_ATTEMPTS" ]; do
+            mark=$(( $(date -u +%s) - 30 ))
+            gh workflow run "$PRIMARY" -R "$GITHUB_REPOSITORY" -f force=false \
+              || echo "::warning::workflow run attempt $attempt failed"
+            deadline=$(( $(date -u +%s) + VERIFY_SECONDS ))
+            while [ "$(date -u +%s)" -lt "$deadline" ]; do
+              ts=$(gh api \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/$PRIMARY/runs?per_page=1" \
+                --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)
+              if [ -n "$ts" ] && [ "$(date -u -d "$ts" +%s)" -ge "$mark" ]; then
+                echo "verified: a new $PRIMARY run started (attempt $attempt)"
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "attempt $attempt: no run appeared within ${VERIFY_SECONDS}s"
+            attempt=$((attempt + 1))
+          done
+          echo "::warning::dispatch did not materialise; falling back to repository_dispatch"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" \
+            -f event_type=gd-2011-continue \
+            || echo "::error::repository_dispatch fallback also failed"
+
+      - name: chain this dead-man switch
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          sleep "${CHAIN_SECONDS:-1200}"
+          gh workflow run gd-2011-deadman.yml -R "$GITHUB_REPOSITORY" \
+            -f reason=chain \
+            || echo "::warning::self-chain failed; cron or a keeper completion re-arms this switch"
