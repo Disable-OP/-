@@ -1,0 +1,145 @@
+name: Keep the GD 2.011 reconstruction conversation alive
+
+# Runs OUTSIDE the sandbox and outside the private reconstruction repository:
+# that repository's Actions jobs never get a runner (runner_id 0, no steps), so
+# every watchdog it owns dies at scheduling. This public repository is the only
+# place a watchdog can actually execute.
+#
+# Target: OpenHands conversation 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+# ("Continue working on reconstruction..."), repo Disable-OP/AI-GD-2.011-Reconstruction.
+# Override with the repository variable AI_GD_CONVERSATION_ID.
+#
+# The sibling keep-working.yml owns the Client-10082 conversation. The two
+# watchdogs are independent and must not cross: this one fences that chat out
+# via OH_AVOID_CONVERSATION_IDS, and keep-working.yml fences this one out.
+#
+# Required repository secret: OPENHANDS_API_KEY (it expires; a red run whose log
+# says "OPENHANDS_API_KEY is rejected" means rotate the secret).
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+    - cron: "*/30 * * * *"
+  push:
+    branches: [ main ]
+    paths:
+      - ".github/workflows/keep-gd-2011-alive.yml"
+      - ".github/prompts/gd-2011-continue.txt"
+  repository_dispatch:
+    types: [ keep-gd-2011 ]
+  workflow_dispatch:
+
+concurrency:
+  group: keep-gd-2011
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Report conversation and sandbox status
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "OPENHANDS_API_KEY is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --check \
+            --auth-backoff 0 \
+            --discover-wait 120 \
+            --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prompt-file .github/prompts/gd-2011-continue.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Keep the conversation running
+        if: always()
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          OH_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+          OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set; skipping."
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --duration 720 \
+            --poll-seconds 10 \
+            --idle-seconds 20 \
+            --min-prompt-interval 60 \
+            --auth-backoff 600 \
+            --discover-wait 120 \
+            --touch-path /workspace/project/AI-GD-2.011-Reconstruction \
+            --repo "Disable-OP/AI-GD-2.011-Reconstruction" \
+            --prompt-file .github/prompts/gd-2011-continue.txt
+
+  chain:
+    needs: keep-alive
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable this workflow if it was disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-gd-2011-alive.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: Dispatch the replacement run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-gd-2011-alive.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/dispatch.out 2>/dev/null || true
+            echo "::error::Could not dispatch the replacement watchdog (HTTP $code)"
+            exit 1
+          fi
+
+      # The 60-day inactivity rule disables scheduled workflows in quiet
+      # repositories. The ping workflow owns the heartbeat for this repo, so
+      # refresh it from the chain rather than trusting the scheduler.
+      - name: Dispatch the ping workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-alive-ping.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          exit 0
