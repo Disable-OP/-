@@ -62,7 +62,9 @@ permissions:
   contents: read
 
 env:
-  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  # One variable moves both keepers: `gh variable set AI_GD_CONVERSATION_ID`
+  # retargets the primary and the supervisor without editing any file.
+  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   API_BASE: https://app.all-hands.dev
@@ -94,6 +96,38 @@ jobs:
               echo "::warning::could not enable $wf"
             fi
           done
+
+      - name: assert the pinned conversation is alive
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          python3 - <<'PYEOF'
+          import json, os, sys, urllib.error, urllib.request
+          base = os.environ["API_BASE"].rstrip("/")
+          cid = os.environ["PINNED_CONVERSATION_ID"]
+          req = urllib.request.Request(base + "/api/v1/app-conversations?ids=" + cid,
+                                       headers={"Authorization": "Bearer " + os.environ["OPENHANDS_API_KEY"],
+                                                "Accept": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = json.loads(r.read().decode())
+          except urllib.error.HTTPError as e:
+              print("::error::status lookup failed: %s %s" % (e.code, e.read()[:200]))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else None
+          if not conv:
+              # A deleted conversation cannot be continued. Fail loudly so the
+              # run is red in the Actions list instead of dying silently; the
+              # resolver in the next step may still hand off to a live one.
+              print("::error::pinned conversation %s is MISSING (deleted or not visible)" % cid)
+              sys.exit(1)
+          print("pin %s: execution=%s sandbox=%s url=%s" % (
+              cid, conv.get("execution_status"), conv.get("sandbox_status"),
+              conv.get("conversation_url")))
+          if conv.get("sandbox_status") == "ERROR":
+              print("::warning::sandbox for the pinned conversation is in ERROR")
+          PYEOF
 
       - name: resolve the conversation to continue
         env:
