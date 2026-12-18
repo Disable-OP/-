@@ -239,6 +239,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
+          # Cron is best-effort, so the chain re-arms itself; the delay keeps the
+          # loop at ~7 minutes instead of spinning as fast as runners arrive.
+          sleep "${CHAIN_DELAY_SECONDS:-420}"
           code=000
           for attempt in 1 2 3; do
             code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
