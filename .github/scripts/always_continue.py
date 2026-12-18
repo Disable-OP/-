@@ -22,6 +22,7 @@ CID = os.environ["CONVERSATION_ID"]
 COOLDOWN = int(os.environ.get("COOLDOWN_SECONDS", "240"))
 IDLE_TOUCH = int(os.environ.get("IDLE_TOUCH_SECONDS", "300"))
 PRIMARY = os.environ.get("PRIMARY_WORKFLOW", "auto-continue-ai-gd.yml")
+PINNED = os.environ.get("PINNED_CONVERSATION_ID", "")
 REPO = os.environ.get("REPO", "")
 FORCE = os.environ.get("FORCE", "false").strip().lower() == "true"
 WORKSPACE = os.environ.get("WORKSPACE_PATH", "/workspace")
@@ -136,7 +137,11 @@ def main() -> int:
         print("last activity %ds ago (< %ds); cooling down" % (age, COOLDOWN))
         return 0
 
-    if not FORCE and primary_is_healthy():
+    # When the resolver moved us off the pin (a new chat for the same repo), the
+    # primary watchdog may still be prompting the old one, so its health says
+    # nothing about this conversation: post.
+    following_new = bool(PINNED) and PINNED.replace("-", "").lower() != CID.replace("-", "").lower()
+    if not FORCE and not following_new and primary_is_healthy():
         print("primary watchdog is healthy; not posting a second prompt")
         return 0
 

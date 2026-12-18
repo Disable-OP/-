@@ -43,7 +43,10 @@ permissions:
   contents: read
 
 env:
-  CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  AVOID_CONVERSATIONS: 41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   API_BASE: https://app.all-hands.dev
   PRIMARY_WORKFLOW: auto-continue-ai-gd.yml
   COOLDOWN_SECONDS: "240"
@@ -57,9 +60,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: continue the pinned conversation
+      - name: resolve the conversation to continue
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 resolve_ai_gd_conversation.py \
+            --repo "$TARGET_REPO" \
+            --pinned "$PINNED_CONVERSATION_ID" \
+            --avoid "$AVOID_CONVERSATIONS" \
+            --prefer-running \
+            --github-env "$GITHUB_ENV"
+          echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
+
+      - name: continue the resolved conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          CONVERSATION_ID: ${{ env.OH_CONVERSATION_ID || env.PINNED_CONVERSATION_ID }}
           FORCE: ${{ inputs.force }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
