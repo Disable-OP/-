@@ -27,7 +27,11 @@ name: Keep the GD 2.011 reconstruction conversation alive
 on:
   schedule:
     - cron: "0 */6 * * *"
-    - cron: "*/30 * * * *"
+    # Backstop at the reaper's own scale: the sandbox pauses at 20 minutes of
+    # agent-server idle time, so the schedule must be able to restart a dead
+    # chain well inside that window.  The chain normally re-arms in ~11 minutes;
+    # this only matters when a dispatch or a runner fails.
+    - cron: "*/10 * * * *"
   push:
     branches: [ main ]
     paths:
@@ -60,8 +64,8 @@ jobs:
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
-            echo "OPENHANDS_API_KEY is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::OPENHANDS_API_KEY is not set; the watchdog cannot run."
+            exit 1
           fi
           python3 keep_working_cloud.py \
             --check \
@@ -80,8 +84,8 @@ jobs:
           OH_AVOID_CONVERSATION_IDS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
-            echo "::warning::OPENHANDS_API_KEY is not set; skipping."
-            exit 0
+            echo "::error::OPENHANDS_API_KEY is not set; the watchdog cannot run."
+            exit 1
           fi
           python3 keep_working_cloud.py \
             --duration 600 \
