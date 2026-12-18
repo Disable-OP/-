@@ -9,6 +9,14 @@ name: Keep the GD 2.011 reconstruction conversation alive
 # ("Continue working on reconstruction..."), repo Disable-OP/AI-GD-2.011-Reconstruction.
 # Override with the repository variable AI_GD_CONVERSATION_ID.
 #
+# Division of labour in this repository:
+#   keep-gd-2011-alive.yml  PRIMARY keeper for this chat: 12-minute continuous
+#                           poll, sandbox touch, resume, detailed prompt file.
+#   auto-continue-ai-gd.yml 10-minute discovery backstop; follows a NEW chat for
+#                           the same repository if this one is ever replaced.
+#   always-continue-ai-gd   DISABLED 2026-12-18: a third watchdog pinned to the
+#                           same chat only raced the two above.
+#
 # The sibling keep-working.yml owns the Client-10082 conversation. The two
 # watchdogs are independent and must not cross: this one fences that chat out
 # via OH_AVOID_CONVERSATION_IDS, and keep-working.yml fences this one out.
