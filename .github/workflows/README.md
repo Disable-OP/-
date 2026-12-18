@@ -4,13 +4,14 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
-Only two workflows do that job. Everything else that used to drive the same
+Three workflows do that job; the third exists so a retargeted or deleted conversation cannot stop the chain. Everything else that used to drive the same
 conversation is retired (`disabled_manually`) and must not be re-enabled.
 
 | workflow | role | driver |
 | --- | --- | --- |
 | `gd-2011-forever.yml` | primary: checks status, resumes a paused sandbox, touches the workspace, prompts when idle | 5-minute cron, self-dispatch chain, `repository_dispatch: gd-2011-continue`, push |
 | `keep-gd-2011-supervisor.yml` | backup: same job, but its driver is the 10-minute cron, so a broken chain cannot stop it | cron, manual, and a dispatch from the primary's chain step |
+| `continue-current-conversation.yml` | last resort, and the only one that re-resolves the target: pinned id, else the newest live conversation for the repo | 5-minute cron, self-dispatch chain, `repository_dispatch: continue-current`, push |
 
 Rules both of them follow, and any replacement must follow:
 
