@@ -120,11 +120,13 @@ jobs:
               sys.exit(1)
           conv = body[0] if isinstance(body, list) and body else None
           if not conv:
-              # A deleted conversation cannot be continued. Fail loudly so the
-              # run is red in the Actions list instead of dying silently; the
-              # resolver in the next step may still hand off to a live one.
-              print("::error::pinned conversation %s is MISSING (deleted or not visible)" % cid)
-              sys.exit(1)
+              # Do NOT fail here: a failed step skips every later step, so a
+              # conversation that was deleted or replaced would never be picked
+              # up again. The resolver below retargets to the newest live chat
+              # and the next step heals AI_GD_CONVERSATION_ID.
+              print("::warning::pinned conversation %s is MISSING (deleted or not "
+                    "visible); letting the resolver choose the newest live chat" % cid)
+              sys.exit(0)
           print("pin %s: execution=%s sandbox=%s url=%s" % (
               cid, conv.get("execution_status"), conv.get("sandbox_status"),
               conv.get("conversation_url")))
@@ -148,6 +150,25 @@ jobs:
             --always-pinned \
             --github-env "$GITHUB_ENV"
           echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
+
+      - name: heal the pin when the resolver moved on
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          CONV="${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
+          if [ "$CONV" = "$PINNED_CONVERSATION_ID" ]; then
+            echo "pin unchanged ($CONV)"
+            exit 0
+          fi
+          # Write the new target once so every later cycle (and the supervisor)
+          # starts from the live conversation instead of the stale literal.
+          if gh variable set AI_GD_CONVERSATION_ID --body "$CONV" -R "$GITHUB_REPOSITORY"; then
+            echo "AI_GD_CONVERSATION_ID -> $CONV"
+          else
+            echo "::warning::could not write AI_GD_CONVERSATION_ID; continuing $CONV for this cycle only"
+          fi
 
       - name: continue it
         env:
