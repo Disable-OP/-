@@ -42,3 +42,12 @@ validates. From a shell the equivalent is:
 ```
 gh variable set AI_GD_CONVERSATION_ID --body <conversation-id> -R Disable-OP/-
 ```
+
+The sandbox workspace is also a variable: `AI_GD_WORKSPACE_PATH`, default
+`/workspace/project/AI-GD-2.011-Reconstruction`. The 2026-12 sandbox image
+moved the checkout off `/home/z/my-project`; if it moves again, set the
+variable instead of editing the keepers:
+
+```
+gh variable set AI_GD_WORKSPACE_PATH --body /new/path -R Disable-OP/-
+```

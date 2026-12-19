@@ -66,7 +66,10 @@ env:
   # retargets the primary and the supervisor without editing any file.
   PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
-  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  # The sandbox path moved from /home/z/my-project to /workspace in the
+  # 2026-12 sandbox image; keep it in one variable so a future move is a
+  # variable change, not an edit to every keeper.
+  WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
   API_BASE: https://app.all-hands.dev
   RUN_SECONDS: "420"
   MIN_PROMPT_INTERVAL: "300"

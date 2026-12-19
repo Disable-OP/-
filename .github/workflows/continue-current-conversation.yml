@@ -51,7 +51,7 @@ permissions:
 env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
-  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
   API_BASE: https://app.all-hands.dev
   COOLDOWN_SECONDS: "300"
   IDLE_TOUCH_SECONDS: "300"
