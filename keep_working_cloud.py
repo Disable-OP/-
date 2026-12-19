@@ -242,13 +242,15 @@ def conversation_origin(conversation_url: str | None) -> str | None:
 
 
 def workspace_path(conversation: dict[str, Any], override: str | None) -> str:
-    if override:
-        return override
+    # The conversation record reports the sandbox's real checkout path, so it
+    # wins over the workflow override: a hard-coded path goes stale whenever
+    # the sandbox layout moves (/home/z/my-project -> /workspace), and a touch
+    # aimed at a missing directory leaves the 20-minute idle reaper armed.
     for repo in conversation.get("repositories") or []:
         path = repo.get("path")
         if path:
             return str(path)
-    return "/workspace"
+    return override or "/workspace"
 
 
 def normalize_id(value: str | None) -> str:
@@ -736,6 +738,16 @@ def main() -> int:
                         code = api.touch_sandbox(
                             conversation_url, session_api_key, path
                         )
+                        if code and not 200 <= int(code) < 300 and path != "/workspace":
+                            # A checkout path that no longer exists would leave
+                            # the idle reaper armed; /workspace always does.
+                            log(f"touch on {path} -> {code}; retrying with /workspace")
+                            retry = api.touch_sandbox(
+                                conversation_url, session_api_key, "/workspace"
+                            )
+                            if retry and 200 <= int(retry) < 300:
+                                path = "/workspace"
+                                code = retry
                         touch_count += 1
                         log(
                             f"keepalive touch #{touch_count} idle={idle_time}s "

@@ -67,8 +67,12 @@ gh variable set AI_GD_CONVERSATION_ID --body <conversation-id> -R Disable-OP/-
 
 The sandbox workspace is also a variable: `AI_GD_WORKSPACE_PATH`, default
 `/workspace/project/AI-GD-2.011-Reconstruction`. The 2026-12 sandbox image
-moved the checkout off `/home/z/my-project`; if it moves again, set the
-variable instead of editing the keepers:
+moved the checkout off `/home/z/my-project`, so the variable is only a
+fallback: `keep_working_cloud.py` prefers the path the conversation itself
+reports for its repository, and if a touch on that path is rejected it retries
+`/workspace`, which always exists. A stale path can therefore no longer leave
+the 20-minute idle reaper armed. If the layout moves again you can still set
+the variable instead of editing the keepers:
 
 ```
 gh variable set AI_GD_WORKSPACE_PATH --body /new/path -R Disable-OP/-
