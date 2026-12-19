@@ -1,0 +1,189 @@
+# Keeps ONE OpenHands conversation working, forever, with no dependency on any
+# other file in this repository.
+#
+# The other keepers here import shared scripts (resolve_ai_gd_conversation.py,
+# keep_working_cloud.py) that are also used by unrelated projects; editing one
+# for another project can take every keeper down at once. This workflow is
+# self-contained: the whole keeper is the inline Python below.
+#
+# Behaviour, every 5 minutes and on every self-dispatch:
+#   * read the pinned conversation (fall back to the newest live conversation
+#     for TARGET_REPO only if the pin has been deleted - never create one);
+#   * resume a PAUSED sandbox, and touch the workspace so the 20-minute idle
+#     reaper never fires while the agent is thinking;
+#   * post a continuation prompt only when the agent is not running and the
+#     conversation has been idle for MIN_PROMPT_INTERVAL seconds, so it cannot
+#     pile extra turns on top of the other watchdogs;
+#   * re-enable itself if GitHub suspended the schedule, then chain the next
+#     cycle, so a missed cron is never the reason the conversation stops.
+#
+# Required repository secret: OPENHANDS_API_KEY (an OpenHands Cloud API key).
+
+name: Keep this conversation always working
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "post even inside the cooldown"
+        required: false
+        default: "false"
+  repository_dispatch:
+    types: [keep-conversation]
+  schedule:
+    - cron: "*/5 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/keep-conversation-always.yml"
+
+concurrency:
+  group: keep-conversation-always
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  MIN_PROMPT_INTERVAL: "600"
+  IDLE_TOUCH_SECONDS: "300"
+  CHAIN_DELAY_SECONDS: "120"
+
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: keep the conversation alive
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ.get("OPENHANDS_API_KEY", "").strip()
+          pinned = os.environ["PINNED_CONVERSATION_ID"]
+          repo = os.environ["TARGET_REPO"]
+          interval = int(os.environ.get("MIN_PROMPT_INTERVAL", "600"))
+          touch_idle = int(os.environ.get("IDLE_TOUCH_SECONDS", "300"))
+          force = os.environ.get("FORCE", "false").strip().lower() == "true"
+
+          if not key:
+              print("::error::OPENHANDS_API_KEY is not set (repository secret)")
+              sys.exit(1)
+
+          def api(method, path, payload=None, timeout=30):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  base + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + key,
+                           "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      body = r.read().decode()
+                      return r.status, (json.loads(body) if body.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:300]
+              except Exception as e:
+                  return 0, "%s: %s" % (type(e).__name__, e)
+
+          def normalize(v):
+              return (v or "").replace("-", "").lower()
+
+          status, body = api("GET", "/api/v1/app-conversations?ids=" + pinned)
+          if status != 200:
+              print("::error::status lookup failed (%s): %s" % (status, body))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else None
+          cid = pinned
+
+          if not conv:
+              # The pin is gone. Follow the newest live conversation for the same
+              # repository rather than creating anything.
+              print("pinned conversation %s is MISSING; searching %s" % (pinned, repo))
+              status, found = api("GET", "/api/v1/app-conversations/search?limit=100")
+              items = (found.get("items") if isinstance(found, dict) else found) or []
+              candidates = [c for c in items
+                            if isinstance(c, dict) and c.get("selected_repository") == repo]
+              candidates.sort(key=lambda c: str(c.get("updated_at") or ""), reverse=True)
+              if status != 200 or not candidates:
+                  print("::error::no live conversation for %s; not creating one" % repo)
+                  sys.exit(1)
+              cid = candidates[0]["id"]
+              status, body = api("GET", "/api/v1/app-conversations?ids=" + cid)
+              conv = body[0] if status == 200 and isinstance(body, list) and body else None
+              if not conv:
+                  print("::error::could not refetch conversation %s" % cid)
+                  sys.exit(1)
+              print("following newest live conversation %s instead of the pin" % cid)
+
+          execution = conv.get("execution_status")
+          sandbox = conv.get("sandbox_status")
+          sandbox_id = conv.get("sandbox_id")
+          print("conversation %s: execution=%s sandbox=%s id=%s" % (cid, execution, sandbox, sandbox_id))
+
+          try:
+              updated = datetime.fromisoformat(str(conv.get("updated_at")).replace("Z", "+00:00"))
+              idle = max(0, int((datetime.now(timezone.utc) - updated).total_seconds()))
+          except Exception:
+              idle = 10 ** 9
+          print("idle=%ds" % idle)
+
+          if sandbox == "PAUSED" and sandbox_id:
+              code, reply = api("POST", "/api/v1/sandboxes/%s/resume" % sandbox_id)
+              print("resume sandbox -> %s %s" % (code, str(reply)[:120]))
+              time.sleep(10)
+
+          url = conv.get("conversation_url")
+          skey = conv.get("session_api_key")
+          if url and idle >= touch_idle:
+              q = urllib.parse.urlencode({"path": "/workspace"})
+              req = urllib.request.Request(
+                  url.rstrip("/") + "/file/create_directory?" + q, data=b"", method="POST")
+              if skey:
+                  req.add_header("X-Session-API-Key", skey)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      print("workspace touch -> %s" % r.status)
+              except Exception as e:
+                  print("workspace touch failed: %s" % e)
+
+          if execution == "running":
+              print("agent is running; nothing to post")
+              sys.exit(0)
+          if not force and idle < interval:
+              print("idle %ds < %ds cooldown; not posting" % (idle, interval))
+              sys.exit(0)
+
+          prompt = (
+              "Continue the reconstruction. Work only in this conversation with the "
+              "terminal and file tools: no sub-agents, no child conversations, no new "
+              "sandboxes. Every round must land a reconstruction/src/ diff or explicitly "
+              "report no net source change; keep worklog.md current, commit and push to main."
+          )
+          code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % cid,
+                            {"role": "user",
+                             "content": [{"type": "text", "text": prompt}],
+                             "run": True})
+          print("send-message -> %s %s" % (code, str(reply)[:200]))
+          sys.exit(0 if 200 <= code < 300 else 1)
+          PY
+
+      - name: re-enable the schedule, then chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow enable keep-conversation-always.yml -R "$GITHUB_REPOSITORY" \
+            || echo "::warning::could not enable the workflow (already enabled?)"
+          sleep "${CHAIN_DELAY_SECONDS:-120}"
+          gh workflow run keep-conversation-always.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::self-dispatch failed; the 5-minute cron will pick it up"
