@@ -29,3 +29,16 @@ The supervisor yields when the primary ran recently, so the two never fight.
 the right conversation; it never prompts. `keep-alive-ping.yml` only touches
 the sandbox. The GuestOS and Client 10082 keepers in this directory belong to
 other conversations and are unrelated.
+
+## Retargeting
+
+The target is the repository variable `AI_GD_CONVERSATION_ID`; when it is unset
+the keepers fall back to the literal id in `gd-2011-forever.yml`. To move the
+whole chain to another conversation, run the `Set GD 2.011 conversation pin`
+workflow (`set-gd-pin.yml`) with that conversation id - it validates the id,
+writes the variable, and dispatches the primary keeper. `dry_run=true` only
+validates. From a shell the equivalent is:
+
+```
+gh variable set AI_GD_CONVERSATION_ID --body <conversation-id> -R Disable-OP/-
+```
