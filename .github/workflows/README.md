@@ -74,10 +74,49 @@ variable instead of editing the keepers:
 gh variable set AI_GD_WORKSPACE_PATH --body /new/path -R Disable-OP/-
 ```
 
-## Retired
+## Retired - and why it stays retired
 
-Disabled on 2026-12-19 when `gd-continue-forever.yml` took over their jobs:
-`continue-current-conversation.yml`, `keep-gd-2011-supervisor.yml`,
-`keep-gd-2011-alive.yml`, `auto-continue-ai-gd.yml`, `gd-last-resort.yml`,
-`gd-2011-deadman.yml`, `keep-gd-2011-chain.yml`. Re-enable one only if the two
-active keepers are both failing, and disable it again once they are green.
+Retirement used to be a repository setting: a workflow was "disabled" in the
+GitHub UI, and every revive helper in this directory would happily switch it
+back on. Six AI-GD keepers ended up active at once, each posting the same
+prompt every five minutes, which is where the contradictory state and the
+duplicate turns came from.
+
+On 2026-12-19 the retired files were **moved to
+`.github/workflows-disabled/`** instead. A workflow that has no file under
+`.github/workflows/` cannot be scheduled, dispatched or re-enabled by any API
+call, so the revive loop is closed for good:
+
+`auto-continue-ai-gd.yml`, `keep-gd-2011-alive.yml`,
+`keep-gd-2011-supervisor.yml`, `gd-last-resort.yml`,
+`keep-conversation-always.yml`, `continue-current-conversation.yml`,
+`ai-gd-supervisor.yml`, `ai-gd-conversation-health.yml`,
+`always-continue-ai-gd.yml`, `continue-ai-gd-always.yml`,
+`gd-2011-deadman.yml`, `keep-gd-2011-chain.yml`, `refresh-ai-gd-pin.yml`.
+
+The three revive helpers were retargeted in the same commit:
+
+* `watchdog-guard.yml` - `workflow_run`-driven (no scheduler), revives and
+  re-dispatches `gd-2011-forever.yml` and `gd-continue-forever.yml` only;
+* `watchdog-sentinel.yml` - cron-driven, enables and re-dispatches the same
+  two, plus `keep-working.yml` (the Client-10082 chat);
+* `keep-alive-ping.yml` - enables the same set and touches both sandboxes.
+
+To bring one back, move the file back into `.github/workflows/` and add it to
+those three lists in the same commit; a file that is revived without being
+listed there will die again the next time a helper runs.
+
+## What "always" means here
+
+The conversation is continued by two independent chains, and the sandbox is
+kept alive by a third job that never prompts:
+
+| workflow | job | independent failure it survives |
+| --- | --- | --- |
+| `gd-2011-forever.yml` | pinned keeper, 420 s poll, `always()` chain, 5-minute cron, `repository_dispatch` | a dead chain (the cron restarts it), a dropped cron (the chain restarts it) |
+| `gd-continue-forever.yml` | second implementation, re-resolves the target each cycle and verifies the turn started | a bug in the first keeper's script path |
+| `keep-alive-ping.yml` | touch only, 5-minute cron | every keeper dying at once - the sandbox still never reaps, so the next keeper run continues the same conversation |
+
+Both keepers fence each other's chat out with `OH_AVOID_CONVERSATION_IDS` /
+`--avoid` and both refuse to prompt while `execution_status` is `running`, so
+two chains cannot produce two turns.

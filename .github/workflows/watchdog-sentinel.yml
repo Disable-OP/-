@@ -83,18 +83,13 @@ jobs:
           # keeps the sentinel from fighting a healthy cycle; a 5-minute keeper
           # that has not started a run in 900 s is dead.
           STALE_BY_WF = {
-              "auto-continue-ai-gd.yml": 1200,
               "gd-2011-forever.yml": 1200,
-              "keep-gd-2011-supervisor.yml": 1200,
-              "continue-current-conversation.yml": 900,
-              "gd-last-resort.yml": 900,
+              "gd-continue-forever.yml": 1200,
           }
-          GD_KEEPERS = ("gd-2011-forever.yml", "keep-gd-2011-supervisor.yml",
-                        "continue-current-conversation.yml", "gd-last-resort.yml")
+          GD_KEEPERS = ("gd-2011-forever.yml", "gd-continue-forever.yml")
 
           summary = []
-          for wf in ("auto-continue-ai-gd.yml", "keep-working.yml",
-                     "keep-alive-ping.yml") + GD_KEEPERS:
+          for wf in ("keep-working.yml", "keep-alive-ping.yml") + GD_KEEPERS:
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
                   summary.append("%s: enabled" % wf)
@@ -103,7 +98,7 @@ jobs:
 
           # auto-continue-ai-gd has its own ~13-minute chain (12-minute job
           # timeout plus the 300 s chain delay), so it gets a wider stale window.
-          for wf in ("auto-continue-ai-gd.yml", "keep-working.yml") + GD_KEEPERS:
+          for wf in ("keep-working.yml",) + GD_KEEPERS:
               try:
                   _, runs = call("/repos/%s/actions/workflows/%s/runs?per_page=5" % (REPO, wf))
               except urllib.error.HTTPError as exc:

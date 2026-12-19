@@ -26,7 +26,7 @@ name: Watchdog guard (event-driven revive)
 
 on:
   workflow_run:
-    workflows: ["auto-continue-ai-gd"]
+    workflows: ["gd-2011-forever", "gd-continue-forever"]
     types: [completed]
   workflow_dispatch:
 
@@ -64,7 +64,8 @@ jobs:
           REPO = os.environ["REPO"]
           REF = os.environ["REF"]
           STALE = int(os.environ["STALE_SECONDS"])
-          STALE_BY_WF = {"auto-continue-ai-gd.yml": STALE}
+          STALE_BY_WF = {"gd-2011-forever.yml": STALE,
+                        "gd-continue-forever.yml": STALE}
           API = "https://api.github.com"
           LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
 
@@ -92,10 +93,14 @@ jobs:
               return (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()
 
           summary = []
-          # auto-continue-ai-gd is the only prompter for the GD 2.011 chat; the
-          # older keep-working-ai-gd / continue-ai-gd-always files now live in
-          # .github/workflows-disabled, so reviving them would do nothing.
-          for wf in ("auto-continue-ai-gd.yml",):
+          # The only two prompters for the GD 2.011 chat (see
+          # .github/workflows/README.md). Both keep a cooldown measured against
+          # the conversation's own updated_at, so reviving both cannot
+          # double-prompt a running conversation. Every other AI-GD keeper was
+          # moved to .github/workflows-disabled: a file outside
+          # .github/workflows/ cannot be re-enabled, which is what finally
+          # stopped the retire/re-enable loop.
+          for wf in ("gd-2011-forever.yml", "gd-continue-forever.yml"):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
               except urllib.error.HTTPError as exc:

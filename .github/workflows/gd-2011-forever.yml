@@ -98,7 +98,7 @@ jobs:
           # Only the two keepers that are still part of the design: this one and
           # the cron-driven supervisor. Every other GD watchdog is retired, so
           # enabling it here would resurrect a duplicate prompter.
-          for wf in gd-2011-forever.yml keep-gd-2011-supervisor.yml; do
+          for wf in gd-2011-forever.yml gd-continue-forever.yml; do
             if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
                  >/dev/null 2>&1; then
               echo "enabled $wf"
@@ -200,8 +200,8 @@ jobs:
           sleep "${CHAIN_DELAY_SECONDS:-120}"
           gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
             || echo "::warning::self-dispatch failed; the 5-minute cron picks it up"
-          # Keep the independent supervisor alive too. workflow_dispatch still
-          # works when GitHub has suspended its schedule for inactivity, which
-          # is the one failure mode a pure cron backup cannot heal by itself.
-          gh workflow run keep-gd-2011-supervisor.yml -R "$GITHUB_REPOSITORY" -f force=false \
-            || echo "::warning::supervisor dispatch failed; its 10-minute cron is still armed"
+          # Keep the independent keeper alive too. workflow_dispatch still works
+          # when GitHub has suspended its schedule for inactivity, which is the
+          # one failure mode a pure cron backup cannot heal by itself.
+          gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" \
+            || echo "::warning::gd-continue-forever dispatch failed; its 5-minute cron is still armed"
