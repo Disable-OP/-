@@ -1,0 +1,259 @@
+# The single keeper for the Geometry Dash 2.011 reconstruction conversation.
+#
+# Replaces the pile of overlapping watchdogs with one workflow that does all of
+# what they did, and is written so that a failure is loud instead of silent.
+#
+# Every cycle:
+#   1. re-enables this workflow if GitHub disabled the schedule;
+#   2. resolves the conversation: pinned id -> newest live conversation for
+#      TARGET_REPO -> hard failure (never creates a conversation or a sandbox);
+#   3. resumes a PAUSED sandbox and touches the workspace, because only the
+#      file/git/bash endpoints reset the 20-minute idle reaper;
+#   4. does nothing while execution_status is running;
+#   5. otherwise posts a continuation prompt, but not more often than
+#      COOLDOWN_SECONDS since the conversation's own updated_at;
+#   6. verifies that a turn actually started (a 2xx with a paused agent is not a
+#      continuation), retries through the newest live conversation on 400/404;
+#   7. chains the next cycle 4 minutes later, so the loop does not depend on
+#      cron (GitHub throttles and disables schedules on quiet repos).
+#
+# Required: repository secret or variable OPENHANDS_API_KEY.
+# Optional: variable AI_GD_CONVERSATION_ID to pin a conversation id.
+
+name: GD 2.011 continue forever
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Post even if the cooldown has not elapsed
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/5 * * * *"
+  repository_dispatch:
+    types: [continue-gd]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-continue-forever.yml"
+
+concurrency:
+  group: gd-continue-forever
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
+  API_BASE: https://app.all-hands.dev
+  COOLDOWN_SECONDS: "300"
+  IDLE_TOUCH_SECONDS: "300"
+  CHAIN_DELAY_SECONDS: "240"
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/gd-continue-forever.yml/enable" \
+            >/dev/null && echo "workflow enabled"
+
+      - name: continue the conversation
+        env:
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ["OPENHANDS_API_KEY"]
+          pinned = os.environ.get("PINNED_CONVERSATION_ID", "").strip()
+          target_repo = os.environ.get("TARGET_REPO", "")
+          workspace = os.environ.get("WORKSPACE_PATH", "/workspace")
+          cooldown = int(os.environ.get("COOLDOWN_SECONDS", "300"))
+          idle_touch = int(os.environ.get("IDLE_TOUCH_SECONDS", "300"))
+          force = os.environ.get("FORCE", "false").strip().lower() == "true"
+
+          prompt = (
+              "CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an "
+              "automatic continuation.\n\n"
+              "You are the same agent in the same conversation and the same workspace. Do not "
+              "spawn sub-agents, child conversations, or new sandboxes: this conversation and "
+              "its sandbox are the only permitted execution surface.\n\n"
+              "Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo "
+              "Disable-OP/AI-GD-2.011-Reconstruction, branch main). The workspace root is "
+              "/workspace, not /home/z: there is no /home/z in this sandbox. The NDK r8d "
+              "cc1plus/objdump and i386 qemu live under the repo; run "
+              "bash scripts/bootstrap_env.sh and pip install capstone pyyaml once per fresh "
+              "sandbox.\n\n"
+              "TARGET: libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e, sha256 "
+              "e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565\n\n"
+              "HARD RULES\n"
+              "R1. Every round must land a reconstruction/src/ diff, or explicitly report "
+              "\"no net source change\" together with the measurement that says why.\n"
+              "R2. Measure before you claim: tools/sweep_tu.py <tu> --all and "
+              "tools/verify_func.py <addr> <obj.dis>. Never bank a shape you did not measure.\n"
+              "R3. Banked scores only go up. If a sweep lowers a PASS row, suspect the sweep "
+              "(flags, corpus bounds), not the row.\n"
+              "R4. Commit and push to main every round; update worklog.md and "
+              "TODO_next_round.json.\n"
+              "R5. No sub-agents, no child conversations, no new sandboxes.\n\n"
+              "Start by reading the latest section of worklog.md and TODO_next_round.json, then "
+              "pick the highest-value next slice and finish it."
+          )
+
+          def api(method, path, payload=None, timeout=40):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  base + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      body = r.read().decode()
+                      return r.status, (json.loads(body) if body.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:400]
+              except Exception as e:
+                  return 0, "%s: %s" % (type(e).__name__, e)
+
+          def age_of(ts):
+              try:
+                  return max(0, int((datetime.now(timezone.utc)
+                                     - datetime.fromisoformat(str(ts).replace("Z", "+00:00"))).total_seconds()))
+              except Exception:
+                  return None
+
+          def fetch(cid):
+              status, body = api("GET", "/api/v1/app-conversations?ids=" + cid)
+              if status != 200:
+                  print("lookup %s failed: %s %s" % (cid, status, str(body)[:160]))
+                  return None
+              return body[0] if isinstance(body, list) and body else None
+
+          def newest_live():
+              status, body = api("GET", "/api/v1/app-conversations/search?limit=50")
+              if status != 200 or not isinstance(body, dict):
+                  print("search failed: %s %s" % (status, str(body)[:160]))
+                  return None
+              best = None
+              for c in body.get("items") or []:
+                  if c.get("selected_repository") != target_repo:
+                      continue
+                  if c.get("sandbox_status") not in ("RUNNING", "PAUSED"):
+                      continue
+                  age = age_of(c.get("updated_at") or c.get("created_at")) or 10 ** 9
+                  if best is None or age < best[0]:
+                      best = (age, c.get("id"))
+              if not best:
+                  return None
+              # Search results omit conversation_url/session_api_key: refetch by id.
+              return fetch(best[1])
+
+          conv = fetch(pinned) if pinned else None
+          if conv:
+              print("pinned %s alive: execution=%s sandbox=%s" % (
+                  pinned, conv.get("execution_status"), conv.get("sandbox_status")))
+          else:
+              print("pinned %s is MISSING; resolving the newest live conversation for %s"
+                    % (pinned, target_repo))
+              conv = newest_live()
+              if not conv:
+                  print("::error::no live conversation for %s; refusing to create one" % target_repo)
+                  sys.exit(1)
+              print("resolved %s" % conv.get("id"))
+
+          cid = conv.get("id")
+          idle = age_of(conv.get("updated_at"))
+          if idle is None:
+              idle = 10 ** 9
+
+          if conv.get("sandbox_status") == "PAUSED" and conv.get("sandbox_id"):
+              code, reply = api("POST", "/api/v1/sandboxes/%s/resume" % conv["sandbox_id"])
+              print("resume sandbox -> %s %s" % (code, str(reply)[:120]))
+              time.sleep(15)
+
+          url = conv.get("conversation_url")
+          if url and idle >= idle_touch:
+              query = urllib.parse.urlencode({"path": workspace})
+              req = urllib.request.Request(url.rstrip("/") + "/file/create_directory?" + query,
+                                           data=b"", method="POST")
+              if conv.get("session_api_key"):
+                  req.add_header("X-Session-API-Key", conv["session_api_key"])
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      print("workspace touch -> %s" % r.status)
+              except Exception as e:
+                  print("workspace touch failed: %s" % e)
+
+          if conv.get("execution_status") == "running":
+              print("agent is running; nothing to do")
+              sys.exit(0)
+          if not force and idle < cooldown:
+              print("last activity %ss ago (< %ss); cooling down" % (idle, cooldown))
+              sys.exit(0)
+
+          def post(target):
+              code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % target,
+                                {"role": "user", "content": [{"type": "text", "text": prompt}],
+                                 "run": True})
+              print("send-message to %s -> %s %s" % (target, code, str(reply)[:200]))
+              return code
+
+          code = post(cid)
+          if code == 409:
+              print("a turn is already running; nothing to do")
+              sys.exit(0)
+          if code in (400, 404):
+              alt = newest_live()
+              if alt and alt.get("id") != cid:
+                  print("falling back to %s" % alt.get("id"))
+                  cid = alt["id"]
+                  code = post(cid)
+          if not (200 <= code < 300):
+              print("::error::send-message failed (%s)" % code)
+              sys.exit(1)
+
+          # A 2xx with a paused agent is not a continuation.
+          for attempt in range(2):
+              time.sleep(45)
+              conv = fetch(cid) or {}
+              state = conv.get("execution_status")
+              print("after %ds: execution=%s sandbox=%s"
+                    % (45 * (attempt + 1), state, conv.get("sandbox_status")))
+              if state == "running":
+                  sys.exit(0)
+          print("::warning::message accepted but the agent did not start; the chain retries")
+          sys.exit(0)
+          PY
+
+      - name: chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-240}"
+          for i in 1 2 3; do
+            if gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=false; then
+              echo "chained (attempt $i)"; exit 0
+            fi
+            sleep 20
+          done
+          echo "::warning::self-dispatch failed; the 5-minute cron picks it up"
