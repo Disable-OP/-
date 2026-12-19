@@ -112,6 +112,12 @@ jobs:
               "ai-gd-conversation-health.yml",
               "keep-alive-ping.yml",
               "keep-working.yml",
+              "continue-ai-gd-always.yml",
+              "continue-current-conversation.yml",
+              "gd-2011-deadman.yml",
+              "gd-continue-forever.yml",
+              "gd-last-resort.yml",
+              "keep-conversation-always.yml",
               "pin-selftest.yml",
           ]
 
@@ -146,6 +152,25 @@ jobs:
                   problems.append(f"{name}: carries foreign conversation id(s) {foreign}")
               rows.append((name, "ok" if norm(PIN) in ids and not foreign else "DRIFT",
                            ",".join(foreign) or "-"))
+
+          # ---- 1a. no keeper reads the repository variable --------------------
+          # The pin used to be `${{ vars.AI_GD_CONVERSATION_ID || '<pin>' }}` in
+          # every keeper, so one stale variable moved the whole family to a
+          # different chat.  The variable must never be read again; this job
+          # itself is exempt because its only use is the warning step above.
+          for name in AI_GD_WORKFLOWS:
+              if name == "pin-selftest.yml":
+                  continue
+              path = os.path.join(wf_dir, name)
+              if not os.path.isfile(path):
+                  continue
+              code = "\n".join(
+                  line for line in
+                  open(path, encoding="utf-8", errors="replace").read().splitlines()
+                  if not line.lstrip().startswith("#"))
+              if re.search(r"vars\.AI_GD_CONVERSATION_ID", code):
+                  problems.append(f"{name}: reads vars.AI_GD_CONVERSATION_ID "
+                                  f"(the pin must be a literal)")
 
           # ---- 1b. the pin file agrees ---------------------------------------
           try:
