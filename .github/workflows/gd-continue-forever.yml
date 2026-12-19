@@ -169,8 +169,15 @@ jobs:
 
           conv = fetch(pinned) if pinned else None
           if conv:
-              print("pinned %s alive: execution=%s sandbox=%s" % (
-                  pinned, conv.get("execution_status"), conv.get("sandbox_status")))
+              # A conversation id can be reused or discovered from another
+              # project; never prompt a chat that belongs somewhere else.
+              owner = conv.get("selected_repository")
+              if owner and owner != target_repo:
+                  print("::error::pinned conversation %s belongs to %s, not %s"
+                        % (pinned, owner, target_repo))
+                  sys.exit(1)
+              print("pinned %s alive: execution=%s sandbox=%s repo=%s" % (
+                  pinned, conv.get("execution_status"), conv.get("sandbox_status"), owner))
           else:
               print("pinned %s is MISSING; resolving the newest live conversation for %s"
                     % (pinned, target_repo))
@@ -240,8 +247,10 @@ jobs:
                     % (45 * (attempt + 1), state, conv.get("sandbox_status")))
               if state == "running":
                   sys.exit(0)
-          print("::warning::message accepted but the agent did not start; the chain retries")
-          sys.exit(0)
+          # Loud on purpose: a 2xx that never starts a turn is the one failure
+          # this workflow used to swallow.
+          print("::error::message accepted but the agent did not start; the chain retries")
+          sys.exit(1)
           PY
 
       - name: chain the next cycle
