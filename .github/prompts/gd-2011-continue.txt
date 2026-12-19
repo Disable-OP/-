@@ -2,7 +2,7 @@ CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an auto
 
 You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: this conversation and its sandbox are the only permitted execution surface.
 
-Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). There is no /home/z/my-project in this sandbox; the toolchains live under /home/z/work.
+Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). The workspace root is /workspace: there is no /home/z in this sandbox. The NDK r8d cc1plus/objdump and the i386 qemu live under the repo; run `bash scripts/bootstrap_env.sh` and `pip install capstone pyyaml` once per fresh sandbox, then check `tools/ndk-compile.sh` builds a known TU before measuring.
 
 TARGET
   libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e
@@ -20,5 +20,9 @@ KNOWN TRAPS (learned the hard way)
 - Corpus fragments can claim a 4 KB extent that swallows the next two functions; tools/fix_boundaries.py --write <addr> recuts them.
 - tu_flags carry bare cc flags (-fomit-frame-pointer) that must be applied to GD_OPT.
 - jpeg/jfdctint.c is banked 32/32 and jpeg/jidctint.c 31/32; do not re-sweep them with different flags.
+- Data is never scored. tools/verify_data.py byte-compares STT_OBJECT symbols; TIFFFax*Table and display_sRGB are exact.
+- verify_batch only sees exported symbols (the target is stripped); tools/bank_names.py measures statics by name.
+- libstdcxx and tiff are ARM (GD_THUMB=0); webp and curl are Thumb. A wrong mode turns 36 PASS into 3.
+- Never read metadata/function_db.json while a batch or sweep is writing it.
 
 Start by reading the latest section of worklog.md and TODO_next_round.json, then pick the highest-value next slice and finish it.
