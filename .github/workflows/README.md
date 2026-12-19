@@ -4,6 +4,19 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
+## The pin is a literal
+
+Every keeper carries the conversation id as a literal string. None of them
+reads `vars.AI_GD_CONVERSATION_ID` any more: while that variable existed it beat
+the literal in `${{ vars.X || '<literal>' }}`, so one stale value moved every
+keeper onto a different chat while the workflow files still looked correct.
+That was the "it continues the wrong conversation" failure.
+
+To retarget on purpose, dispatch `gd-2011-forever.yml` with
+`conversation_id=<id>`; the override lasts for that cycle and is written to the
+run summary. `pin-selftest.yml` still looks at the variable, but only to warn
+that a leftover value should be deleted.
+
 Two workflows prompt it and one only touches it. Everything else that used to
 drive the same conversation is retired (`disabled_manually`, see the table at
 the bottom) and must not be re-enabled: six keepers posting the same prompt

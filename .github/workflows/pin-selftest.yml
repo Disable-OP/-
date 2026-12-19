@@ -60,12 +60,11 @@ jobs:
       - name: Check out the watchdog repository
         uses: actions/checkout@v4
 
-      # A repository variable beats the literal in every keeper
-      # (`${{ vars.AI_GD_CONVERSATION_ID || '<literal>' }}`), so a stale value
-      # would silently move all of them to another chat while the literal
-      # checks above still pass.  This is the one drift the file scan cannot
-      # see, so assert it here.
-      - name: Assert the repository variable does not override the pin
+      # The keepers no longer read any repository variable: each one carries
+      # the pin as a literal, so a stale `AI_GD_CONVERSATION_ID` can no longer
+      # move them to another chat.  This check is kept as a warning so an
+      # operator can see that a leftover variable is still set.
+      - name: Warn when a leftover repository variable disagrees with the pin
         if: ${{ vars.AI_GD_CONVERSATION_ID != '' }}
         env:
           VARS_ID: ${{ vars.AI_GD_CONVERSATION_ID }}
@@ -75,10 +74,10 @@ jobs:
           norm = lambda s: re.sub(r"[^0-9a-f]", "", (s or "").lower())
           pin, var = norm(os.environ["PIN_LITERAL"]), norm(os.environ["VARS_ID"])
           if var != pin:
-              print("::error::AI_GD_CONVERSATION_ID=%s overrides the pin %s - "
-                    "every keeper would continue the wrong chat"
+              print("::warning::AI_GD_CONVERSATION_ID=%s disagrees with the pin %s; "
+                    "the keepers ignore it, but delete it to avoid confusion"
                     % (os.environ["VARS_ID"], os.environ["PIN_LITERAL"]))
-              sys.exit(1)
+              sys.exit(0)
           print("repository variable agrees with the pin")
           PY
 

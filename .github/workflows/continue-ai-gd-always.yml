@@ -53,7 +53,7 @@ env:
   API_BASE: https://app.all-hands.dev
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
-  PINNED_CONVERSATION: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  PINNED_CONVERSATION: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
   AVOID_CONVERSATIONS: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
   COOLDOWN_SECONDS: "600"
   IDLE_TOUCH_SECONDS: "300"

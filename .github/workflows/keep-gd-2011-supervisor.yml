@@ -55,7 +55,7 @@ permissions:
   contents: read
 
 env:
-  CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
   API_BASE: https://app.all-hands.dev
   WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
   COOLDOWN_SECONDS: "600"
