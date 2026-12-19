@@ -132,3 +132,37 @@ kept alive by a third job that never prompts:
 Both keepers fence each other's chat out with `OH_AVOID_CONVERSATION_IDS` /
 `--avoid` and both refuse to prompt while `execution_status` is `running`, so
 two chains cannot produce two turns.
+
+## 2026-12-19: this repository's `schedule` triggers do not fire
+
+Observed while auditing the keepers: every `schedule`-driven workflow in this
+repository shows only `push`/`workflow_dispatch` runs. `gd-2011-anchor.yml`
+(10-minute cron), `keep-alive-ping.yml` (5-minute cron) and
+`watchdog-sentinel.yml` (20-minute cron) all last ran on the 21:12:48 push;
+`pin-selftest.yml` (hourly) has one schedule run at 18:38. The two keepers stay
+alive only because they re-dispatch themselves, and the keep-alive pings arrive
+because `gd-2011-forever.yml` dispatches them.
+
+So in practice there is **no scheduler fallback**. The chain and the
+`workflow_run`-driven guard are the whole net, and the guard was dead:
+
+* `watchdog-guard.yml` listed `workflows: ["gd-2011-forever",
+  "gd-continue-forever"]`. `workflow_run.workflows` matches the workflow
+  **name**, not the file name, and both keepers were renamed to
+  `GD 2.011 forever (pinned, self-chaining)` and
+  `GD 2.011 continue forever`. The guard's last `workflow_run` trigger was
+  2026-12-18 01:48 - it had not fired since the rename.
+
+Fixed in the same commit:
+
+1. `watchdog-guard.yml` watches the two keeper *names* and also triggers on a
+   push to its own file;
+2. `pin-selftest.yml` asserts that the guard's `workflow_run.workflows` equals
+   the `name:` of each keeper, so a rename cannot silently kill the guard again
+   (it runs on a push that touches the guard or either keeper);
+3. `gd-2011-forever.yml`'s re-enable step now enables the whole design - both
+   keepers, the anchor, `keep-alive-ping`, `watchdog-guard` and
+   `watchdog-sentinel` - because with no working scheduler a disabled net never
+   comes back by itself;
+4. the chain step fires `repository_dispatch: anchor-gd` when the self-dispatch
+   fails, so a broken `gh workflow run` still reaches the last-resort keeper.

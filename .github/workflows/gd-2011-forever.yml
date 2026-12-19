@@ -95,10 +95,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
-          # Only the two keepers that are still part of the design: this one and
-          # the cron-driven supervisor. Every other GD watchdog is retired, so
-          # enabling it here would resurrect a duplicate prompter.
-          for wf in gd-2011-forever.yml gd-continue-forever.yml; do
+          # The two keepers plus the safety nets that are part of the design:
+          # the anchor (last resort prompter), keep-alive-ping (touch only),
+          # watchdog-guard (workflow_run-driven revive) and watchdog-sentinel
+          # (schedule-driven revive).  The nets must be enabled here because
+          # this repository's schedules do not fire at all (no `schedule` run
+          # since 2026-12-19 18:38), so a net that GitHub disables stays dead
+          # until some run re-enables it - and only a run of a *different*
+          # workflow can do that for a disabled one.
+          for wf in gd-2011-forever.yml gd-continue-forever.yml \
+                    gd-2011-anchor.yml keep-alive-ping.yml \
+                    watchdog-guard.yml watchdog-sentinel.yml; do
             if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
                  >/dev/null 2>&1; then
               echo "enabled $wf"
@@ -199,7 +206,10 @@ jobs:
         run: |
           sleep "${CHAIN_DELAY_SECONDS:-120}"
           gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
-            || echo "::warning::self-dispatch failed; the 5-minute cron picks it up"
+            || { echo "::warning::self-dispatch failed; firing the anchor instead";
+                 gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" \
+                   -f event_type=anchor-gd >/dev/null \
+                   || echo "::error::anchor dispatch also failed - the chain is dead"; }
           # Keep the independent keeper alive too. workflow_dispatch still works
           # when GitHub has suspended its schedule for inactivity, which is the
           # one failure mode a pure cron backup cannot heal by itself.

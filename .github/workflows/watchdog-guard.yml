@@ -26,9 +26,21 @@ name: Watchdog guard (event-driven revive)
 
 on:
   workflow_run:
-    workflows: ["gd-2011-forever", "gd-continue-forever"]
+    # These must be the workflow *names* (`name:` in the keeper file), not the
+    # file names.  GitHub matches workflow_run.workflows against the display
+    # name, so the previous list ("gd-2011-forever", "gd-continue-forever")
+    # stopped matching the moment the keepers were renamed and this safety net
+    # silently never fired again (last workflow_run trigger: 2026-12-18).
+    # pin-selftest.yml now asserts that these strings equal the keepers' names.
+    workflows:
+      - "GD 2.011 forever (pinned, self-chaining)"
+      - "GD 2.011 continue forever"
     types: [completed]
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/watchdog-guard.yml"
 
 concurrency:
   # NOT cancel-in-progress: a cancelled guard never reaches its check, and a

@@ -34,6 +34,9 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/pin-selftest.yml"
+      - ".github/workflows/watchdog-guard.yml"
+      - ".github/workflows/gd-2011-forever.yml"
+      - ".github/workflows/gd-continue-forever.yml"
 
 concurrency:
   group: pin-selftest
@@ -162,6 +165,36 @@ jobs:
               if re.search(r"vars\.AI_GD_CONVERSATION_ID", code):
                   problems.append(f"{name}: reads vars.AI_GD_CONVERSATION_ID "
                                   f"(the pin must be a literal)")
+
+          # ---- 1c. watchdog-guard watches the keepers by NAME ----------------
+          # `workflow_run.workflows` matches the workflow *name*, not the file
+          # name.  The guard was written with file names and silently stopped
+          # firing when the keepers were renamed, which is the one safety net
+          # that does not depend on GitHub's (here: dead) scheduler.
+          try:
+              import yaml  # noqa: PLC0415 - optional, report instead of crash
+              guard = yaml.safe_load(open(os.path.join(wf_dir, "watchdog-guard.yml"),
+                                          encoding="utf-8"))
+              watched = (((guard.get("on") or guard.get(True) or {})
+                          .get("workflow_run") or {}).get("workflows") or [])
+              for keeper in ("gd-2011-forever.yml", "gd-continue-forever.yml"):
+                  kf = os.path.join(wf_dir, keeper)
+                  if not os.path.isfile(kf):
+                      continue
+                  kname = ""
+                  for line in open(kf, encoding="utf-8"):
+                      if line.startswith("name:"):
+                          kname = line.split(":", 1)[1].strip()
+                          break
+                  if kname and kname not in watched:
+                      problems.append(f"watchdog-guard.yml: workflow_run does not "
+                                      f"watch {kname!r} (it watches {watched})")
+                  else:
+                      rows.append((f"guard watches {kname}", "ok", "-"))
+          except ImportError:
+              rows.append(("guard name check", "skipped (no pyyaml)", "-"))
+          except Exception as exc:  # noqa: BLE001 - report, do not crash
+              problems.append(f"watchdog-guard.yml unreadable: {exc}")
 
           # ---- 1b. the pin file agrees ---------------------------------------
           try:
