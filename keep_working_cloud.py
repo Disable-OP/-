@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+from datetime import datetime
 import json
 import os
 import signal
@@ -582,6 +583,7 @@ def main() -> int:
 
     idle_since: float | None = None
     last_prompt_at = 0.0
+    cooldown_seeded = False
     prompts_sent = 0
     last_resume_at = 0.0
     last_status_key: tuple[Any, Any, Any] | None = None
@@ -643,6 +645,24 @@ def main() -> int:
             )
             target = str(replacement.get("id"))
             continue
+
+        # Seed the prompt cooldown from the server-side clock once.  last_prompt_at
+        # is process-local, so two watchdogs started in the same minute both see a
+        # fresh cooldown and both post (07:24:55 and 07:24:59 on 2026-12-19).
+        # updated_at moves whenever anyone posts, so seeding it makes the
+        # cooldown shared across every keeper.
+        if not cooldown_seeded:
+            cooldown_seeded = True
+            updated = conversation.get("updated_at")
+            try:
+                age = time.time() - datetime.fromisoformat(
+                    str(updated).replace("Z", "+00:00")
+                ).timestamp()
+            except (TypeError, ValueError):
+                age = None
+            if age is not None and 0 <= age < 86400:
+                last_prompt_at = time.monotonic() - age
+                log(f"cooldown seeded from updated_at ({age:.0f}s ago)")
 
         sandbox_status = str(conversation.get("sandbox_status", "unknown"))
         status = conversation.get("execution_status")
