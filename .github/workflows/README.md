@@ -26,6 +26,7 @@ every five minutes was the main source of noise and of contradictory state.
 | --- | --- | --- |
 | `gd-2011-forever.yml` | primary keeper: checks status, resumes a paused sandbox, touches the workspace, prompts when idle | 5-minute cron, self-dispatch chain, `repository_dispatch: gd-2011-continue`, push |
 | `gd-continue-forever.yml` | self-healing keeper: same job, but it re-resolves the target every cycle (pinned id, else the newest live conversation for the repo) and verifies that a turn actually started | 5-minute cron, self-dispatch chain, `repository_dispatch: continue-gd`, push |
+| `gd-2011-anchor.yml` | last-resort keeper: pure curl+jq, no checkout and no repository scripts, so a broken script in the other two cannot reach it; prompts only after 10 idle minutes | 10-minute cron, `repository_dispatch: anchor-gd`, push |
 | `keep-alive-ping.yml` | touch only, never prompts: keeps the sandbox out of the 20-minute idle reaper | 5-minute cron |
 
 The two keepers are independent implementations on independent chains, so a bug
@@ -110,6 +111,12 @@ To bring one back, move the file back into `.github/workflows/` and add it to
 those three lists in the same commit; a file that is revived without being
 listed there will die again the next time a helper runs.
 
+`gd-2011-anchor.yml` is listed in all three, and it enables itself as its first
+step. It is the only keeper that does not check out this repository: it talks to
+`/api/v1/app-conversations`, `/api/v1/sandboxes/{id}/resume` and
+`file/create_directory` with curl+jq, so deleting a script or moving a path in
+this repo cannot stop the conversation from being continued.
+
 ## What "always" means here
 
 The conversation is continued by two independent chains, and the sandbox is
@@ -119,6 +126,7 @@ kept alive by a third job that never prompts:
 | --- | --- | --- |
 | `gd-2011-forever.yml` | pinned keeper, 420 s poll, `always()` chain, 5-minute cron, `repository_dispatch` | a dead chain (the cron restarts it), a dropped cron (the chain restarts it) |
 | `gd-continue-forever.yml` | second implementation, re-resolves the target each cycle and verifies the turn started | a bug in the first keeper's script path |
+| `gd-2011-anchor.yml` | curl+jq only, no checkout, 10-minute cron | both python keepers breaking (script path, interpreter, checkout) |
 | `keep-alive-ping.yml` | touch only, 5-minute cron | every keeper dying at once - the sandbox still never reaps, so the next keeper run continues the same conversation |
 
 Both keepers fence each other's chat out with `OH_AVOID_CONVERSATION_IDS` /

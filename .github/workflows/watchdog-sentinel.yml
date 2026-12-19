@@ -85,8 +85,10 @@ jobs:
           STALE_BY_WF = {
               "gd-2011-forever.yml": 1200,
               "gd-continue-forever.yml": 1200,
+              "gd-2011-anchor.yml": 1500,
           }
-          GD_KEEPERS = ("gd-2011-forever.yml", "gd-continue-forever.yml")
+          GD_KEEPERS = ("gd-2011-forever.yml", "gd-continue-forever.yml",
+                        "gd-2011-anchor.yml")
 
           summary = []
           for wf in ("keep-working.yml", "keep-alive-ping.yml") + GD_KEEPERS:

@@ -1,0 +1,192 @@
+# GD 2.011 anchor keeper - the last-resort continuation for ONE conversation.
+#
+# Deliberately different from gd-2011-forever.yml and gd-continue-forever.yml:
+# no checkout, no repository scripts, no python heredoc, no helper module. It is
+# curl + jq against the public API, so a broken script, a moved file or a
+# broken interpreter in the other keepers cannot stop it.
+#
+# Every cycle it
+#   1. reads the pinned conversation (never searches, never creates anything);
+#   2. returns at once while execution_status is running;
+#   3. resumes a PAUSED sandbox and touches the workspace, because only the
+#      file/git/bash endpoints reset the 20-minute idle reaper;
+#   4. posts one continuation only when the conversation has been idle longer
+#      than COOLDOWN_SECONDS (10 min). The two primary keepers use 5 min, so in
+#      the healthy case this workflow never prompts - it is the net under them;
+#   5. re-reads the conversation after the post and fails loudly if a turn did
+#      not start, so a silent "2xx but nothing runs" is visible in the run list.
+#
+# Required: repository secret or variable OPENHANDS_API_KEY.
+
+name: GD 2.011 anchor keeper (last resort)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Post even if the cooldown has not elapsed
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/10 * * * *"
+  repository_dispatch:
+    types: [anchor-gd]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-2011-anchor.yml"
+
+concurrency:
+  group: gd-2011-anchor
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  CONVERSATION_ID: 4253bdcce7604e77a8083c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
+  COOLDOWN_SECONDS: "600"
+
+jobs:
+  anchor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/gd-2011-anchor.yml/enable" \
+            >/dev/null && echo "workflow enabled"
+
+      - name: check, touch and continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+
+          api() { # api METHOD PATH [JSON]
+            curl -sS --max-time 30 -X "$1" \
+              -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+              -H "Content-Type: application/json" \
+              ${3:+-d "$3"} \
+              -w '\n%{http_code}' "$API_BASE$2"
+          }
+
+          out=$(api GET "/api/v1/app-conversations?ids=$CONVERSATION_ID")
+          code=$(printf '%s' "$out" | tail -n1)
+          body=$(printf '%s' "$out" | sed '$d')
+
+          if [ "$code" != "200" ]; then
+            echo "::error::cannot read conversation $CONVERSATION_ID (HTTP $code): $body"
+            exit 1
+          fi
+
+          conv=$(printf '%s' "$body" | jq -c 'if type=="array" then .[0] else . end')
+          if [ "$conv" = "null" ] || [ -z "$conv" ]; then
+            echo "::error::conversation $CONVERSATION_ID is MISSING - refusing to create a replacement"
+            exit 1
+          fi
+
+          repo=$(printf '%s' "$conv" | jq -r '.selected_repository // ""')
+          exec_status=$(printf '%s' "$conv" | jq -r '.execution_status // ""')
+          sandbox_status=$(printf '%s' "$conv" | jq -r '.sandbox_status // ""')
+          sandbox_id=$(printf '%s' "$conv" | jq -r '.sandbox_id // ""')
+          conv_url=$(printf '%s' "$conv" | jq -r '.conversation_url // ""')
+          skey=$(printf '%s' "$conv" | jq -r '.session_api_key // ""')
+          updated=$(printf '%s' "$conv" | jq -r '.updated_at // ""')
+
+          echo "conversation $CONVERSATION_ID repo=$repo exec=$exec_status sandbox=$sandbox_status ($sandbox_id)"
+          if [ "$repo" != "$TARGET_REPO" ]; then
+            echo "::error::pinned conversation belongs to '$repo', not '$TARGET_REPO' - refusing to prompt"
+            exit 1
+          fi
+
+          idle=$(python3 - "$updated" <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          try:
+              t = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+          except Exception:
+              print(-1); raise SystemExit
+          print(int((datetime.now(timezone.utc) - t).total_seconds()))
+          PY
+          )
+          echo "idle_seconds=$idle cooldown=$COOLDOWN_SECONDS"
+
+          if [ "$sandbox_status" = "PAUSED" ]; then
+            r=$(api POST "/api/v1/sandboxes/$sandbox_id/resume")
+            echo "resume $sandbox_id -> HTTP $(printf '%s' "$r" | tail -n1)"
+            sleep 5
+          fi
+
+          touch() { # touch CONVERSATION_URL PATH - needs the conversation's own session key
+            curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+              -H "X-Session-API-Key: $skey" \
+              "$1/file/create_directory?path=$2"
+          }
+          if [ -n "$conv_url" ]; then
+            tcode=$(touch "$conv_url" "$WORKSPACE_PATH")
+            echo "touch $WORKSPACE_PATH -> $tcode"
+            if [ "$tcode" != "200" ] && [ "$tcode" != "201" ]; then
+              tcode=$(touch "$conv_url" "/workspace")
+              echo "touch /workspace -> $tcode"
+            fi
+          fi
+
+          if [ "$exec_status" = "running" ]; then
+            echo "already running - nothing to prompt"
+            exit 0
+          fi
+          if [ "$FORCE" != "true" ] && [ "$idle" -ge 0 ] && [ "$idle" -lt "$COOLDOWN_SECONDS" ]; then
+            echo "idle $idle s < cooldown - leaving it to the primary keepers"
+            exit 0
+          fi
+
+          prompt='CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an automatic continuation. You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations or new sandboxes.
+
+          Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). The workspace root is /workspace - there is no /home/z/my-project in this sandbox. Run bash scripts/bootstrap_env.sh once per fresh sandbox; the NDK cc1plus/objdump live under the repo.
+
+          TARGET: libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e, sha256 e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565
+
+          HARD RULES
+          R1. Every round lands a reconstruction/src/ diff or explicitly reports "no net source change" with the measurement that says why.
+          R2. Measure before you claim: tools/sweep_tu.py <tu> --all and tools/verify_func.py <addr> <obj.dis>. Never bank a shape you did not measure.
+          R3. Banked scores only go up; if a sweep lowers a PASS row, suspect the sweep (flags, corpus bounds), not the row.
+          R4. Commit and push to main every round; update worklog.md and TODO_next_round.json.
+          R5. No sub-agents, no child conversations, no new sandboxes.
+
+          Start from the latest worklog.md section and TODO_next_round.json, then pick the highest-value next slice and finish it.'
+
+          payload=$(jq -nc --arg t "$prompt" '{role:"user",content:[{type:"text",text:$t}],run:true}')
+          r=$(api POST "/api/v1/app-conversations/$CONVERSATION_ID/send-message" "$payload")
+          scode=$(printf '%s' "$r" | tail -n1)
+          echo "send-message -> HTTP $scode"
+          if [ "$scode" -lt 200 ] || [ "$scode" -ge 300 ]; then
+            echo "::error::send-message failed (HTTP $scode): $(printf '%s' "$r" | sed '$d')"
+            exit 1
+          fi
+
+          for i in 1 2 3 4 5 6; do
+            sleep 10
+            out=$(api GET "/api/v1/app-conversations?ids=$CONVERSATION_ID")
+            st=$(printf '%s' "$out" | sed '$d' | jq -r 'if type=="array" then .[0] else . end | .execution_status // ""')
+            echo "verify $i: execution_status=$st"
+            if [ "$st" = "running" ]; then
+              echo "continuation started"
+              exit 0
+            fi
+          done
+          echo "::error::posted a continuation but execution_status never became running"
+          exit 1

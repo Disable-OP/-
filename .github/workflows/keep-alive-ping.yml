@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for wf in keep-working.yml gd-2011-forever.yml \
-                  gd-continue-forever.yml \
+                  gd-continue-forever.yml gd-2011-anchor.yml \
                   watchdog-guard.yml watchdog-sentinel.yml keep-alive-ping.yml; do
             code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X PUT \
               -H "Authorization: Bearer $GH_TOKEN" \
@@ -78,7 +78,7 @@ jobs:
           # If the file lost them, no runner can fix it - fail so it is visible.
           miss=0
           for f in keep-working.yml gd-2011-forever.yml \
-                   gd-continue-forever.yml keep-alive-ping.yml; do
+                   gd-continue-forever.yml gd-2011-anchor.yml keep-alive-ping.yml; do
             grep -qE '^\s*-\s*cron:' ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no schedule trigger"; miss=1; }
             grep -qE '^\s*push:'    ".github/workflows/$f" || { echo "::error file=.github/workflows/$f::no push trigger"; miss=1; }
           done

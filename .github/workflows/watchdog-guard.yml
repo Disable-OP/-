@@ -65,7 +65,8 @@ jobs:
           REF = os.environ["REF"]
           STALE = int(os.environ["STALE_SECONDS"])
           STALE_BY_WF = {"gd-2011-forever.yml": STALE,
-                        "gd-continue-forever.yml": STALE}
+                        "gd-continue-forever.yml": STALE,
+                        "gd-2011-anchor.yml": STALE}
           API = "https://api.github.com"
           LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
 
@@ -100,7 +101,8 @@ jobs:
           # moved to .github/workflows-disabled: a file outside
           # .github/workflows/ cannot be re-enabled, which is what finally
           # stopped the retire/re-enable loop.
-          for wf in ("gd-2011-forever.yml", "gd-continue-forever.yml"):
+          for wf in ("gd-2011-forever.yml", "gd-continue-forever.yml",
+                     "gd-2011-anchor.yml"):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
               except urllib.error.HTTPError as exc:
