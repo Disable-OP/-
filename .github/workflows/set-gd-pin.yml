@@ -1,0 +1,106 @@
+# Point the GD 2.011 keepers at a conversation, from the Actions UI.
+#
+# Written by an AI agent (OpenHands) on behalf of the repository owner.
+#
+# The keepers read the target from the repository variable
+# AI_GD_CONVERSATION_ID and fall back to a literal id when it is unset:
+#
+#   PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '<literal>' }}
+#
+# So retargeting never needs a file edit - run this workflow with the id of the
+# conversation you want continued.  It validates the id against the API first,
+# writes the variable, then dispatches the primary keeper so the change takes
+# effect within seconds instead of at the next cron tick.
+#
+# It never prompts the conversation, never creates one, and never creates a
+# sandbox.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+
+name: Set GD 2.011 conversation pin
+
+on:
+  workflow_dispatch:
+    inputs:
+      conversation_id:
+        description: "Conversation id to continue (32 hex chars, dashes optional)"
+        required: true
+      dry_run:
+        description: "Only validate, do not write the variable"
+        required: false
+        default: "false"
+
+concurrency:
+  group: set-gd-pin
+  cancel-in-progress: false
+
+permissions:
+  actions: write   # write the repository variable and dispatch the keeper
+  contents: read
+
+jobs:
+  set-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: validate the conversation id
+        id: validate
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          RAW_ID: ${{ github.event.inputs.conversation_id }}
+          API_BASE: https://app.all-hands.dev
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.request
+          raw = os.environ["RAW_ID"].strip().lower().replace("-", "")
+          if not re.fullmatch(r"[0-9a-f]{32}", raw):
+              print("::error::not a 32-hex conversation id: %r" % raw)
+              sys.exit(1)
+          cid = "%s-%s-%s-%s-%s" % (raw[:8], raw[8:12], raw[12:16], raw[16:20], raw[20:])
+          req = urllib.request.Request(
+              os.environ["API_BASE"].rstrip("/") + "/api/v1/app-conversations?ids=" + cid,
+              headers={"Authorization": "Bearer " + os.environ["OPENHANDS_API_KEY"],
+                       "Accept": "application/json"})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = json.loads(r.read().decode())
+          except urllib.error.HTTPError as e:
+              print("::error::lookup failed: %s %s" % (e.code, e.read()[:200]))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else None
+          if not conv:
+              print("::error::conversation %s does not exist (or is not visible)" % cid)
+              sys.exit(1)
+          print("target %s: execution=%s sandbox=%s" % (
+              cid, conv.get("execution_status"), conv.get("sandbox_status")))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("conversation_id=%s\n" % cid)
+          PY
+
+      - name: write the repository variable
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CID: ${{ steps.validate.outputs.conversation_id }}
+        run: |
+          set -u
+          if gh variable set AI_GD_CONVERSATION_ID --body "$CID" -R "$GITHUB_REPOSITORY"; then
+            echo "AI_GD_CONVERSATION_ID = $CID"
+          else
+            echo "::warning::could not write the variable (token lacks the actions scope)."
+            echo "::warning::set it by hand: gh variable set AI_GD_CONVERSATION_ID --body $CID -R $GITHUB_REPOSITORY"
+            exit 1
+          fi
+
+      - name: dispatch the primary keeper
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::dispatch failed; the 5-minute cron picks the new pin up"
