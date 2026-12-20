@@ -75,6 +75,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - name: resolve the pin
+        id: pin
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .watchdog-pin
+          sparse-checkout-cone-mode: false
+        continue-on-error: true
+
+      - name: read .watchdog-pin
+        id: readpin
+        run: |
+          set -u
+          file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$file" in
+            *[!0-9a-f-]*|'') file="" ;;
+          esac
+          if [ -n "$file" ] && [ "$file" != "$PINNED_CONVERSATION_ID" ]; then
+            echo "::warning::.watchdog-pin ($file) differs from the workflow default ($PINNED_CONVERSATION_ID); the file wins"
+          fi
+          pin="${file:-$PINNED_CONVERSATION_ID}"
+          echo "PIN=$pin" >> "$GITHUB_OUTPUT"
+          echo "continuing $pin"
+
+      - name: warn when a keeper carries a different literal
+        continue-on-error: true
+        run: |
+          set -u
+          for f in .github/workflows/*.yml; do
+            [ "$f" = ".github/workflows/always-continue.yml" ] && continue
+            if grep -q 'PINNED_CONVERSATION_ID\|PIN_LITERAL\|OH_CONVERSATION_ID' "$f"; then
+              grep -q "${{ steps.readpin.outputs.PIN }}" "$f" \
+                || echo "::warning file=$f::$f mentions a conversation pin but not the current one; dispatch overrides it, but fix the literal"
+            fi
+          done
+
       - name: re-enable every GD workflow
         continue-on-error: true
         env:
@@ -94,6 +129,7 @@ jobs:
         continue-on-error: true
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          PINNED_CONVERSATION_ID: ${{ steps.readpin.outputs.PIN }}
         run: |
           set -u
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
@@ -130,13 +166,12 @@ jobs:
         run: |
           set -u
           FORCE="${{ github.event.inputs.force || 'false' }}"
-          CONV="${{ github.event.inputs.conversation_id || '' }}"
+          # Always inject the resolved pin: a keeper whose own literal has
+          # drifted is overridden at dispatch time instead of continuing a
+          # different chat.
+          CONV="${{ github.event.inputs.conversation_id || steps.readpin.outputs.PIN }}"
           dispatch() {
-            if [ -n "$CONV" ]; then
-              gh workflow run "$1" -R "$GITHUB_REPOSITORY" -f force="$FORCE" -f conversation_id="$CONV"
-            else
-              gh workflow run "$1" -R "$GITHUB_REPOSITORY" -f force="$FORCE"
-            fi
+            gh workflow run "$1" -R "$GITHUB_REPOSITORY" -f force="$FORCE" -f conversation_id="$CONV"
           }
           ok=0
           for i in 1 2 3; do
@@ -145,7 +180,7 @@ jobs:
           done
           if [ "$ok" != 1 ]; then
             echo "::warning::gd-2011-forever dispatch failed; falling back"
-            gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force="$FORCE" \
+            gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force="$FORCE" -f conversation_id="$CONV" \
               || echo "::warning::gd-continue-forever dispatch also failed"
             gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" \
                  -f event_type=anchor-gd >/dev/null \
@@ -180,7 +215,7 @@ jobs:
             echo "### always-continue"
             echo ""
             echo "* trigger: \`${{ github.event_name }}\`"
-            echo "* pinned conversation: \`$PINNED_CONVERSATION_ID\`"
+            echo "* pinned conversation: \`${{ steps.readpin.outputs.PIN }}\`"
             echo "* target repository: \`$TARGET_REPO\`"
             echo "* keepers enabled and the primary keeper dispatched"
           } >> "$GITHUB_STEP_SUMMARY"
