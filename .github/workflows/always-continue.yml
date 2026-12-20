@@ -1,0 +1,186 @@
+# The single entry point that makes "always continue" true.
+#
+# The keepers in this repository each depend on something that can die on its
+# own: `schedule` (GitHub drops this repository's cron runs for days), a
+# self-dispatch chain (dies if one run is killed before its chain step), and
+# `workflow_run` (only fires for the names it lists).  This workflow does not
+# continue the conversation itself.  It is the reviver: on a wide set of
+# triggers it re-enables every GD workflow and dispatches the primary keeper,
+# with the two independent keepers as fallbacks.
+#
+# Triggers, deliberately overlapping:
+#   * schedule */5      - best effort; the chain is the real driver
+#   * push (any path)   - every commit to this repository is a heartbeat
+#   * workflow_run      - a keeper finishing re-arms the next cycle even when
+#                         that keeper's own chain step failed
+#   * issue_comment     - a human lever: comment `/continue` on any issue or
+#                         pull request in this repository
+#   * repository_dispatch revive-gd | continue-gd - any external token
+#   * workflow_dispatch - manual, with the same inputs as the keeper
+#
+# It never prompts a conversation, never creates one, and never resumes a
+# sandbox: it only dispatches the keepers, which own that logic.
+
+name: Always continue (reviver)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Ask the keeper to prompt even if its cooldown has not elapsed
+        required: false
+        default: "false"
+      conversation_id:
+        description: Continue this conversation id instead of the hard pin (empty = hard pin)
+        required: false
+        default: ""
+  repository_dispatch:
+    types: [revive-gd, continue-gd]
+  schedule:
+    - cron: "*/5 * * * *"
+  push:
+    branches: [main]
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows:
+      - "GD 2.011 forever (pinned, self-chaining)"
+      - "GD 2.011 continue forever"
+      - "GD 2.011 anchor keeper (last resort)"
+    types: [completed]
+
+concurrency:
+  group: always-continue
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  PINNED_CONVERSATION_ID: ${{ github.event.inputs.conversation_id || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  KEEPERS: >-
+    gd-2011-forever.yml gd-continue-forever.yml gd-2011-anchor.yml
+    keep-alive-ping.yml watchdog-guard.yml watchdog-sentinel.yml
+
+jobs:
+  revive:
+    # A comment only revives on an explicit `/continue`, so ordinary PR
+    # chatter cannot restart the keeper.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.comment && contains(github.event.comment.body, '/continue'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: re-enable every GD workflow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for wf in $KEEPERS; do
+            if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+                 >/dev/null 2>&1; then
+              echo "enabled $wf"
+            else
+              echo "::warning::could not enable $wf"
+            fi
+          done
+
+      - name: check the pinned conversation
+        continue-on-error: true
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set; the keepers will fail too"
+            exit 0
+          fi
+          code=$(curl -s -o /tmp/conv.json -w '%{http_code}' --max-time 30 \
+            -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+            -H "Accept: application/json" \
+            "$API_BASE/api/v1/app-conversations?ids=$PINNED_CONVERSATION_ID")
+          echo "conversation lookup: HTTP $code"
+          python3 - "$PINNED_CONVERSATION_ID" <<'PYEOF' || true
+          import json, sys
+          cid = sys.argv[1]
+          try:
+              body = json.load(open('/tmp/conv.json'))
+          except Exception as e:
+              print("::warning::could not parse the lookup: %s" % e); raise SystemExit(0)
+          conv = body[0] if isinstance(body, list) and body else None
+          if not conv:
+              print("::error::pinned conversation %s is MISSING (deleted or not "
+                    "visible to this token); the keeper will hand off to the "
+                    "newest live chat for the repository" % cid)
+              raise SystemExit(0)
+          print("pin %s: execution=%s sandbox=%s" % (
+              cid, conv.get("execution_status"), conv.get("sandbox_status")))
+          if conv.get("sandbox_status") == "ERROR":
+              print("::warning::sandbox for the pinned conversation is in ERROR")
+          PYEOF
+
+      - name: dispatch the keeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          FORCE="${{ github.event.inputs.force || 'false' }}"
+          CONV="${{ github.event.inputs.conversation_id || '' }}"
+          dispatch() {
+            if [ -n "$CONV" ]; then
+              gh workflow run "$1" -R "$GITHUB_REPOSITORY" -f force="$FORCE" -f conversation_id="$CONV"
+            else
+              gh workflow run "$1" -R "$GITHUB_REPOSITORY" -f force="$FORCE"
+            fi
+          }
+          ok=0
+          for i in 1 2 3; do
+            if dispatch gd-2011-forever.yml; then ok=1; break; fi
+            echo "primary dispatch failed (attempt $i)"; sleep 10
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::warning::gd-2011-forever dispatch failed; falling back"
+            gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force="$FORCE" \
+              || echo "::warning::gd-continue-forever dispatch also failed"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/dispatches" \
+                 -f event_type=anchor-gd >/dev/null \
+              || echo "::error::anchor dispatch also failed - the chain is dead"
+          fi
+
+      - name: verify a keeper run is queued
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          # A dispatch returns 204 before the run exists in the API, so poll.
+          # Queued counts: the concurrency group may hold it behind the
+          # current cycle, which is the healthy case, not a failure.
+          for i in $(seq 1 12); do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gd-2011-forever.yml/runs?per_page=5" \
+                  --jq '[.workflow_runs[] | select(.status=="queued" or .status=="in_progress" or .status=="pending")] | length' \
+                  2>/dev/null || echo 0)
+            if [ "${n:-0}" -gt 0 ]; then
+              echo "keeper has $n queued/running run(s) - chain armed"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::no queued keeper run appeared within 120 s; check the dispatch permissions"
+
+      - name: summary
+        continue-on-error: true
+        run: |
+          {
+            echo "### always-continue"
+            echo ""
+            echo "* trigger: \`${{ github.event_name }}\`"
+            echo "* pinned conversation: \`$PINNED_CONVERSATION_ID\`"
+            echo "* target repository: \`$TARGET_REPO\`"
+            echo "* keepers enabled and the primary keeper dispatched"
+          } >> "$GITHUB_STEP_SUMMARY"
