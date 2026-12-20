@@ -79,6 +79,32 @@ jobs:
           gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/gd-continue-forever.yml/enable" \
             >/dev/null && echo "workflow enabled"
 
+      # Queue the successor BEFORE the long poll.
+      #
+      # The end-of-job chain can only run if this job reaches it.  A run that
+      # is killed by the 12-minute cap, cancelled by a push, or aborted inside
+      # the Python step would leave no successor, and a public repository's
+      # `schedule` is best-effort even when it is not suspended.  A dispatch
+      # here waits in this workflow's `cancel-in-progress: false` concurrency
+      # group and starts the moment this run ends, however it ends; the
+      # end-of-job chain then replaces the pending run with a newer one, so
+      # GitHub keeps one pending run per group and the cycle rate does not
+      # double.
+      - name: queue the successor before the poll
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for i in 1 2 3; do
+            if gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=false; then
+              echo "successor queued up front (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::could not queue a successor up front; the end-of-job chain is still armed"
+
       - name: continue the conversation
         env:
           FORCE: ${{ github.event.inputs.force || 'false' }}
@@ -187,6 +213,17 @@ jobs:
 
           fallback = os.environ.get("FALLBACK_CONVERSATION_ID", "").strip()
           conv = fetch(pinned) if pinned else None
+          if conv is None and pinned:
+              # Distinguish "the chat is gone" from "the key is rejected".  The
+              # old code fell through to discovery, which also failed, and the
+              # run died with "no live conversation for <repo>" - a message
+              # that sends you looking at the conversation instead of at the
+              # expired OPENHANDS_API_KEY.
+              status, _ = api("GET", "/api/v1/app-conversations?ids=" + pinned)
+              if status in (401, 403):
+                  print("::error::OPENHANDS_API_KEY is rejected (HTTP %s) - rotate the "
+                        "repository secret; the sandbox will be reaped in 20 minutes" % status)
+                  sys.exit(1)
           if conv and target_repo and conv.get("selected_repository") not in (None, target_repo):
               # A retarget variable pointing at another project would silently
               # continue the wrong chat; refuse it and use the literal.
@@ -200,6 +237,9 @@ jobs:
           if conv:
               print("pinned %s alive: execution=%s sandbox=%s" % (
                   pinned, conv.get("execution_status"), conv.get("sandbox_status")))
+              if conv.get("sandbox_status") not in ("RUNNING", "PAUSED"):
+                  print("::warning::sandbox is %s; only the OpenHands runtime can rebuild it"
+                        % conv.get("sandbox_status"))
           else:
               print("pinned %s is MISSING; resolving the newest live conversation for %s"
                     % (pinned, target_repo))
@@ -278,7 +318,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep "${CHAIN_DELAY_SECONDS:-240}"
+          # The job cap is 12 minutes.  Keep the pre-chain pause short so the
+          # chain always gets to run even after a slow poll.
+          sleep "${CHAIN_DELAY_SECONDS:-120}"
           for i in 1 2 3; do
             if gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=false; then
               echo "chained (attempt $i)"; exit 0
