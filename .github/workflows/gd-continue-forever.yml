@@ -13,12 +13,16 @@
 #   5. otherwise posts a continuation prompt, but not more often than
 #      COOLDOWN_SECONDS since the conversation's own updated_at;
 #   6. verifies that a turn actually started (a 2xx with a paused agent is not a
-#      continuation), retries through the newest live conversation on 400/404;
+#      continuation).  A 400/404 is retried on the same conversation after a
+#      30 s wait; the newest live chat is used only when the pin no longer
+#      exists at all;
 #   7. chains the next cycle 4 minutes later, so the loop does not depend on
 #      cron (GitHub throttles and disables schedules on quiet repos).
 #
 # Required: repository secret or variable OPENHANDS_API_KEY.
-# The pin is a literal.  It used to be `vars.AI_GD_CONVERSATION_ID || '<pin>'`,
+# The pin is a literal (or the `conversation_id` dispatch input, which is
+# logged in the run and lasts one cycle).  It used to be
+# `vars.AI_GD_CONVERSATION_ID || '<pin>'`,
 # which is the drift that moved this keeper onto a different chat: one stale
 # repository variable beat the literal and every cycle continued the wrong
 # conversation while the file still looked right.  pin-selftest.yml fails when
@@ -33,6 +37,10 @@ on:
         description: Post even if the cooldown has not elapsed
         required: false
         default: "false"
+      conversation_id:
+        description: Continue this conversation id instead of the hard pin (empty = hard pin)
+        required: false
+        default: ""
   schedule:
     - cron: "*/5 * * * *"
   repository_dispatch:
@@ -54,7 +62,7 @@ env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   # The pin is a literal on purpose (see the header).  To retarget on purpose,
   # edit this line; a repository variable must never be able to move it.
-  PINNED_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
+  PINNED_CONVERSATION_ID: ${{ github.event.inputs.conversation_id || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
   FALLBACK_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
   # Chats that share TARGET_REPO but are a different project.  Discovery must
   # never hand back one of these when the pin is missing - that is the other
@@ -291,11 +299,24 @@ jobs:
               print("a turn is already running; nothing to do")
               sys.exit(0)
           if code in (400, 404):
-              alt = newest_live()
-              if alt and alt.get("id") != cid:
-                  print("falling back to %s" % alt.get("id"))
-                  cid = alt["id"]
+              # A 400/404 right after a resume usually means the sandbox is
+              # still coming up, not that the chat is gone.  Handing off to
+              # `newest_live()` here is how this keeper used to leave the pin:
+              # it jumped to whichever chat the repository had touched most
+              # recently.  Only a conversation the API no longer returns is a
+              # hand-off; anything else is retried on the same id.
+              time.sleep(30)
+              again = fetch(cid)
+              if again:
+                  print("pin %s still exists (execution=%s sandbox=%s); retrying it"
+                        % (cid, again.get("execution_status"), again.get("sandbox_status")))
                   code = post(cid)
+              else:
+                  alt = newest_live()
+                  if alt and alt.get("id") != cid:
+                      print("pin %s is gone; falling back to %s" % (cid, alt.get("id")))
+                      cid = alt["id"]
+                      code = post(cid)
           if not (200 <= code < 300):
               print("::error::send-message failed (%s)" % code)
               sys.exit(1)
