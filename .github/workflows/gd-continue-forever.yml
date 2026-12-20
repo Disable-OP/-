@@ -287,11 +287,30 @@ jobs:
               print("last activity %ss ago (< %ss); cooling down" % (idle, cooldown))
               sys.exit(0)
 
-          def post(target):
-              code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % target,
-                                {"role": "user", "content": [{"type": "text", "text": prompt}],
-                                 "run": True})
-              print("send-message to %s -> %s %s" % (target, code, str(reply)[:200]))
+          def post(target, backoff=(0, 15, 30)):
+              # 429, 5xx and transport failures (code 0) are transient: the app
+              # answers 503 while a sandbox is being rebuilt, and that is
+              # exactly when a keeper must not give up.  A lost response is
+              # resolved by re-reading the conversation before retrying, so a
+              # 2xx we never saw cannot turn into a duplicate prompt.  The
+              # backoff is short on purpose: the 12-minute job cap still has to
+              # cover the verification loop and the 4-minute chain sleep.
+              code, reply = 0, None
+              for attempt, pause in enumerate(backoff, start=1):
+                  if pause:
+                      time.sleep(pause)
+                  code, reply = api("POST", "/api/v1/app-conversations/%s/send-message" % target,
+                                    {"role": "user", "content": [{"type": "text", "text": prompt}],
+                                     "run": True}, timeout=40)
+                  print("send-message to %s -> %s (attempt %d) %s"
+                        % (target, code, attempt, str(reply)[:200]))
+                  if 200 <= code < 300 or code in (400, 404, 409):
+                      return code
+                  if code == 0:
+                      state = (fetch(target) or {}).get("execution_status")
+                      if state == "running":
+                          print("the turn started after all (execution=running); not retrying")
+                          return 200
               return code
 
           code = post(cid)
@@ -310,7 +329,7 @@ jobs:
               if again:
                   print("pin %s still exists (execution=%s sandbox=%s); retrying it"
                         % (cid, again.get("execution_status"), again.get("sandbox_status")))
-                  code = post(cid)
+                  code = post(cid, backoff=(0,))
               else:
                   alt = newest_live()
                   if alt and alt.get("id") != cid:

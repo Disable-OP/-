@@ -57,6 +57,23 @@ Rules every keeper must follow:
 * chain the next cycle before the job timeout, because cron alone is throttled
   and GitHub disables schedules on quiet repositories.
 
+### Transient failures are retried, not reported
+
+On 2026-12-20 the chat stopped for 20 minutes because the app answered `503`
+(its own "Service Temporarily Unavailable" page) while the sandbox was being
+rebuilt, and every keeper treated that first `503` as a hard failure. Both
+keepers now retry the prompt themselves:
+
+* `gd-continue-forever.yml` retries `429`/`5xx`/transport failures with a
+  short backoff (0 s, 15 s, 30 s) and, when the response was lost entirely,
+  re-reads the conversation first so a `2xx` it never saw cannot become a
+  duplicate prompt;
+* `gd-2011-anchor.yml` retries the same codes up to three times, 20 s apart.
+
+The backoff is deliberately small: the 12-minute job cap still has to cover the
+verification loop and the 4-minute chain sleep, so a retry that ran longer
+would kill the run that keeps the chain alive.
+
 `pin-selftest.yml` is a read-only hourly assertion that the pin still points at
 the right conversation; it never prompts. The GuestOS and Client 10082 keepers
 in this directory belong to other conversations and are unrelated.

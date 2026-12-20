@@ -170,9 +170,24 @@ jobs:
           Start from the latest worklog.md section and TODO_next_round.json, then pick the highest-value next slice and finish it.'
 
           payload=$(jq -nc --arg t "$prompt" '{role:"user",content:[{type:"text",text:$t}],run:true}')
-          r=$(api POST "/api/v1/app-conversations/$CONVERSATION_ID/send-message" "$payload")
-          scode=$(printf '%s' "$r" | tail -n1)
-          echo "send-message -> HTTP $scode"
+          # 503 while a sandbox is being rebuilt is the normal transient answer;
+          # a keeper that exits on the first one leaves the chat stopped until
+          # the next cron tick.  Retry 5xx/429/transport (000) up to 3 times.
+          attempt=1
+          while true; do
+            r=$(api POST "/api/v1/app-conversations/$CONVERSATION_ID/send-message" "$payload")
+            scode=$(printf '%s' "$r" | tail -n1)
+            echo "send-message -> HTTP $scode (attempt $attempt)"
+            case "$scode" in
+              2??) break ;;
+              5??|429|000)
+                if [ "$attempt" -ge 3 ]; then break; fi
+                attempt=$((attempt + 1))
+                sleep 20
+                ;;
+              *) break ;;
+            esac
+          done
           if [ "$scode" -lt 200 ] || [ "$scode" -ge 300 ]; then
             echo "::error::send-message failed (HTTP $scode): $(printf '%s' "$r" | sed '$d')"
             exit 1
