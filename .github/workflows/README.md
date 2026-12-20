@@ -200,3 +200,29 @@ Fixed in the same commit:
    comes back by itself;
 4. the chain step fires `repository_dispatch: anchor-gd` when the self-dispatch
    fails, so a broken `gh workflow run` still reaches the last-resort keeper.
+
+## 2026-12-20: `gd-continue-health.yml` — the outside view
+
+Every keeper so far decides "healthy" from the inside: it reads
+`execution_status`, sees `running`, and exits 0. Nothing asked whether the
+conversation had *advanced*. A keeper can post a continuation, the agent can
+decline to start, and the run still ends green with a `::warning::` that nobody
+reads; the chain stays "healthy" while the chat is dead.
+
+`gd-continue-health.yml` is the outside view. It reads the conversation, prints
+`execution_status`, `sandbox_status` and the age of `updated_at` into the run
+summary, and:
+
+* fails the run when the conversation cannot be read at all;
+* warns when `execution_status` is `running` but `updated_at` is older than an
+  hour (a stuck turn);
+* dispatches `gd-continue-forever.yml` with `force=true` when the chat is not
+  running and has not moved for 45 minutes.
+
+It never posts a message, so it cannot produce a duplicate turn, and it is
+triggered by `workflow_run` (the keeper names, not the file names) because this
+repository's schedules do not fire. The 30-minute `schedule` entry stays as a
+harmless extra.
+
+Pin: `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` (the same literal as every other
+keeper). Retarget by editing that line, never through a repository variable.

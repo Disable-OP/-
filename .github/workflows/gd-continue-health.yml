@@ -1,0 +1,157 @@
+name: GD 2.011 conversation health
+
+# Read-only health check for the pinned reconstruction conversation.
+#
+# The keepers (gd-continue-forever and its backups) all decide "healthy" from
+# the inside: they see execution_status=running and do nothing.  Nothing in the
+# repo ever asks the other question - has the conversation actually advanced
+# recently?  A keeper can post, the agent can refuse to start, and every run
+# still exits 0 with a ::warning:: nobody reads.
+#
+# This workflow asks that question every 30 minutes and makes the answer
+# visible in the run summary:
+#   - conversation missing              -> fail the run (loud red X)
+#   - idle > 45 min and not running     -> dispatch gd-continue-forever with
+#                                          force=true; warn if that fails
+#   - running but unchanged for 60 min  -> warn (probably a stuck turn)
+#   - otherwise                         -> pass
+#
+# It never posts a message itself, so it cannot duplicate a continuation.
+# Needs OPENHANDS_API_KEY (secret or variable), like the keepers.
+
+# Trigger note: this repository's `schedule` triggers do not fire (see
+# README.md, 2026-12-19).  The reliable trigger here is `workflow_run`: every
+# completed keeper run re-evaluates the conversation.  The check is one GET and
+# it only acts when the conversation is stale, so running it on every keeper
+# completion cannot loop with the keeper.
+on:
+  workflow_run:
+    workflows:
+      - "GD 2.011 continue forever"
+      - "GD 2.011 forever (pinned, self-chaining)"
+      - "GD 2.011 anchor keeper (last resort)"
+    types: [completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: gd-continue-health
+  cancel-in-progress: true
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
+  API_BASE: https://app.all-hands.dev
+  IDLE_ALERT_SECONDS: "2700"
+  RUNNING_ALERT_SECONDS: "3600"
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: inspect the conversation
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.request
+          from datetime import datetime, timezone
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ["OPENHANDS_API_KEY"]
+          cid = os.environ["CONVERSATION_ID"]
+          idle_alert = int(os.environ.get("IDLE_ALERT_SECONDS", "2700"))
+          running_alert = int(os.environ.get("RUNNING_ALERT_SECONDS", "3600"))
+
+          def api(path):
+              req = urllib.request.Request(
+                  base + path, headers={"Authorization": "Bearer " + key,
+                                        "Accept": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=40) as r:
+                      body = r.read().decode()
+                      return r.status, (json.loads(body) if body.strip() else None)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read().decode()[:400]
+              except Exception as e:
+                  return 0, "%s: %s" % (type(e).__name__, e)
+
+          def age_of(ts):
+              try:
+                  return max(0, int((datetime.now(timezone.utc)
+                                     - datetime.fromisoformat(str(ts).replace("Z", "+00:00"))).total_seconds()))
+              except Exception:
+                  return None
+
+          status, body = api("/api/v1/app-conversations?ids=" + cid)
+          if status != 200 or not isinstance(body, list) or not body:
+              print("::error::cannot read conversation %s (HTTP %s): %s"
+                    % (cid, status, str(body)[:200]))
+              sys.exit(1)
+
+          conv = body[0]
+          execution = conv.get("execution_status") or "unknown"
+          sandbox = conv.get("sandbox_status") or "unknown"
+          age = age_of(conv.get("updated_at"))
+
+          print("conversation : %s" % cid)
+          print("title        : %s" % (conv.get("title") or ""))
+          print("execution    : %s" % execution)
+          print("sandbox      : %s" % sandbox)
+          print("updated_at   : %s (%s s ago)" % (conv.get("updated_at"), age))
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("| field | value |\n| --- | --- |\n")
+              f.write("| conversation | `%s` |\n" % cid)
+              f.write("| execution_status | `%s` |\n" % execution)
+              f.write("| sandbox_status | `%s` |\n" % sandbox)
+              f.write("| last update | %s s ago |\n" % age)
+
+          need = "no"
+          if age is None:
+              print("::warning::updated_at is missing or unparseable; skipping the staleness check")
+          elif execution == "running":
+              if age > running_alert:
+                  print("::warning::execution_status is running but the conversation has not "
+                        "changed in %d min; the turn is probably stuck" % (age // 60))
+              else:
+                  print("agent is running and the conversation moved %d s ago" % age)
+          elif age <= idle_alert:
+              print("agent is idle but the conversation moved %d s ago; within the %d min window"
+                    % (age, idle_alert // 60))
+          else:
+              print("::warning::conversation idle for %d min with execution=%s; asking the "
+                    "keeper to continue it now" % (age // 60, execution))
+              need = "yes"
+
+          with open("/tmp/needs_revive", "w") as f:
+              f.write(need + "\n")
+          PY
+
+      - name: wake the keeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          if [ "$(cat /tmp/needs_revive 2>/dev/null || echo no)" != "yes" ]; then
+            echo "keeper not needed"
+            exit 0
+          fi
+          for i in 1 2 3; do
+            if gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=true; then
+              echo "keeper dispatched (attempt $i)"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::warning::could not dispatch the keeper; the 5-minute schedule is the fallback"
