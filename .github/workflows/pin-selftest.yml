@@ -113,6 +113,7 @@ jobs:
               "keep-alive-ping.yml",
               "keep-working.yml",
               "pin-selftest.yml",
+              "gd-continue-health.yml",
           ]
 
           problems = []
