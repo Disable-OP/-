@@ -48,7 +48,11 @@ permissions:
 
 env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
-  PINNED_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
+  # A repository variable can retarget the keeper (set-gd-pin.yml writes it);
+  # the literal is the fallback so a stale or foreign id can never move the
+  # fence off this conversation permanently.
+  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  FALLBACK_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
   WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
   API_BASE: https://app.all-hands.dev
   COOLDOWN_SECONDS: "300"
@@ -167,7 +171,18 @@ jobs:
               # Search results omit conversation_url/session_api_key: refetch by id.
               return fetch(best[1])
 
+          fallback = os.environ.get("FALLBACK_CONVERSATION_ID", "").strip()
           conv = fetch(pinned) if pinned else None
+          if conv and target_repo and conv.get("selected_repository") not in (None, target_repo):
+              # A retarget variable pointing at another project would silently
+              # continue the wrong chat; refuse it and use the literal.
+              print("pinned %s belongs to %s, not %s; ignoring the variable"
+                    % (pinned, conv.get("selected_repository"), target_repo))
+              conv = None
+          if not conv and fallback and fallback != pinned:
+              print("pinned %s unusable; falling back to %s" % (pinned, fallback))
+              conv = fetch(fallback)
+              pinned = fallback
           if conv:
               print("pinned %s alive: execution=%s sandbox=%s" % (
                   pinned, conv.get("execution_status"), conv.get("sandbox_status")))
