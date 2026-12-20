@@ -18,7 +18,11 @@
 #      cron (GitHub throttles and disables schedules on quiet repos).
 #
 # Required: repository secret or variable OPENHANDS_API_KEY.
-# Optional: variable AI_GD_CONVERSATION_ID to pin a conversation id.
+# The pin is a literal.  It used to be `vars.AI_GD_CONVERSATION_ID || '<pin>'`,
+# which is the drift that moved this keeper onto a different chat: one stale
+# repository variable beat the literal and every cycle continued the wrong
+# conversation while the file still looked right.  pin-selftest.yml fails when
+# any keeper reads that variable again, so do not reintroduce it.
 
 name: GD 2.011 continue forever
 
@@ -48,11 +52,14 @@ permissions:
 
 env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
-  # A repository variable can retarget the keeper (set-gd-pin.yml writes it);
-  # the literal is the fallback so a stale or foreign id can never move the
-  # fence off this conversation permanently.
-  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  # The pin is a literal on purpose (see the header).  To retarget on purpose,
+  # edit this line; a repository variable must never be able to move it.
+  PINNED_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
   FALLBACK_CONVERSATION_ID: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
+  # Chats that share TARGET_REPO but are a different project.  Discovery must
+  # never hand back one of these when the pin is missing - that is the other
+  # way this keeper has continued the wrong conversation.
+  AVOID_CONVERSATION_IDS: '859c4dbe3c074c438c84d22ab519cf9c'
   WORKSPACE_PATH: ${{ vars.AI_GD_WORKSPACE_PATH || '/workspace/project/AI-GD-2.011-Reconstruction' }}
   API_BASE: https://app.all-hands.dev
   COOLDOWN_SECONDS: "300"
@@ -83,7 +90,7 @@ jobs:
             exit 1
           fi
           python3 - <<'PY'
-          import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+          import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
           from datetime import datetime, timezone
 
           base = os.environ["API_BASE"].rstrip("/")
@@ -152,6 +159,10 @@ jobs:
                   return None
               return body[0] if isinstance(body, list) and body else None
 
+          avoid = {re.sub(r"[^0-9a-f]", "", x.lower())
+                   for x in os.environ.get("AVOID_CONVERSATION_IDS", "").split(",")
+                   if x.strip()}
+
           def newest_live():
               status, body = api("GET", "/api/v1/app-conversations/search?limit=50")
               if status != 200 or not isinstance(body, dict):
@@ -160,6 +171,9 @@ jobs:
               best = None
               for c in body.get("items") or []:
                   if c.get("selected_repository") != target_repo:
+                      continue
+                  if re.sub(r"[^0-9a-f]", "", str(c.get("id") or "").lower()) in avoid:
+                      print("skipping fenced conversation %s" % c.get("id"))
                       continue
                   if c.get("sandbox_status") not in ("RUNNING", "PAUSED"):
                       continue

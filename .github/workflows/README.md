@@ -14,7 +14,15 @@ That was the "it continues the wrong conversation" failure.
 
 To retarget on purpose, dispatch `gd-2011-forever.yml` with
 `conversation_id=<id>`; the override lasts for that cycle and is written to the
-run summary. `pin-selftest.yml` still looks at the variable, but only to warn
+run summary.
+
+`gd-continue-forever.yml` was the last keeper still reading
+`vars.AI_GD_CONVERSATION_ID`, so it was the one that could be moved off this
+chat by a stale variable; it now carries the literal too, and
+`pin-selftest.yml` fails if any keeper reads that variable again. Its
+discovery fallback also fences `859c4dbe...` (the other AI-GD chat that shares
+this repository), so a missing pin fails loudly instead of continuing the
+wrong conversation. `pin-selftest.yml` still looks at the variable, but only to warn
 that a leftover value should be deleted.
 
 Two workflows prompt it and one only touches it. Everything else that used to

@@ -189,7 +189,7 @@ jobs:
           python3 resolve_ai_gd_conversation.py \
             --repo "$TARGET_REPO" \
             --pinned "$PINNED_CONVERSATION_ID" \
-            --avoid "41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15" \
+            --avoid "41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15,859c4dbe3c074c438c84d22ab519cf9c" \
             --always-pinned \
             --github-env "$GITHUB_ENV"
           echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
