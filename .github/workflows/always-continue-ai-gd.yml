@@ -1,7 +1,13 @@
-# RETIRED s3770w: duplicate AI-GD continuation chain.
-# auto-continue-ai-gd.yml is the single chain now (resolver --prefer-running,
-# keep_working_cloud.py --discover, self-chaining). Kept here for reference;
-# GitHub only runs files under .github/workflows/.
+# Layer 3 of the AI-GD keepers: the pin-literal floor.
+#
+# gd-continue-forever.yml (5 min, 300 s cooldown) is the primary and
+# gd-2011-anchor.yml (10 min, 600 s cooldown) is the discovery-capable backup.
+# This one is the last resort: it fires only when the conversation has been
+# idle for COOLDOWN_SECONDS (15 min), i.e. both keepers above have already
+# missed two or three cycles.  It never discovers, never re-pins and never
+# creates a conversation - if the pin is gone the run goes red and
+# watchdog-guard/watchdog-sentinel raise it as a human decision.
+#
 name: Always continue AI-GD 2.011 (pinned chat, no handoff)
 
 # The deterministic floor under "always continue THIS conversation".
@@ -66,7 +72,7 @@ env:
   DURATION_SECONDS: "600"
   POLL_SECONDS: "10"
   TOUCH_EVERY_SECONDS: "300"
-  COOLDOWN_SECONDS: "180"
+  COOLDOWN_SECONDS: "900"
   IDLE_SECONDS: "20"
   CHAIN_DELAY_SECONDS: "240"
   # Consecutive 404/410 answers from resume/send-message before the run goes red.
