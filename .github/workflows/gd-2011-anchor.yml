@@ -156,7 +156,7 @@ jobs:
 
           prompt='CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. You stopped, so this is an automatic continuation. You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations or new sandboxes.
 
-          Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). The workspace root is /workspace - there is no /home/z/my-project in this sandbox. Run bash scripts/bootstrap_env.sh once per fresh sandbox; the NDK cc1plus/objdump live under the repo.
+          Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main). The checkout lives under /workspace; /home/z is only the shim that scripts/bootstrap_env.sh creates. Run bash scripts/bootstrap_env.sh and pip install capstone pyyaml once per fresh sandbox; the NDK cc1plus/objdump live under /workspace/work.
 
           TARGET: libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e, sha256 e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565
 
