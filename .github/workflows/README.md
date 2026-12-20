@@ -136,6 +136,15 @@ kept alive by a third job that never prompts:
 | `gd-continue-forever.yml` | second implementation, re-resolves the target each cycle and verifies the turn started | a bug in the first keeper's script path |
 | `gd-2011-anchor.yml` | curl+jq only, no checkout, 10-minute cron | both python keepers breaking (script path, interpreter, checkout) |
 | `keep-alive-ping.yml` | touch only, 5-minute cron | every keeper dying at once - the sandbox still never reaps, so the next keeper run continues the same conversation |
+| `always-continue.yml` | reviver: re-enables all six GD workflows and dispatches the primary keeper, with the two others as fallbacks, then verifies a run is queued | every *trigger* dying at once - it fires on schedule, on any push, on any keeper completing, on a `/continue` issue comment and on `repository_dispatch` |
+
+`always-continue.yml` is the answer to "make it always continue". It is the
+only workflow with overlapping triggers, so no single dead trigger (a dropped
+cron, a broken chain, a renamed keeper that `workflow_run` no longer matches)
+can stop the loop: any one of its events re-arms the whole design. It never
+prompts a conversation itself and never creates one, so it cannot produce a
+duplicate turn. To revive by hand, comment `/continue` on any issue or pull
+request in this repository, or run it from the Actions tab.
 
 Both keepers fence each other's chat out with `OH_AVOID_CONVERSATION_IDS` /
 `--avoid` and both refuse to prompt while `execution_status` is `running`, so
