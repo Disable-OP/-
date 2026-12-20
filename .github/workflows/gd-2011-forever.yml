@@ -114,6 +114,35 @@ jobs:
             fi
           done
 
+      # Queue the successor BEFORE the long poll.
+      #
+      # The `chain the next cycle` step at the end of this job re-queues after
+      # the poll, but it can only run if the job reaches it.  A run that is
+      # killed by the 12-minute job cap, cancelled by a push, or that dies in
+      # `keep_working_cloud.py` in a way that aborts the job would leave no
+      # successor at all - and this repository's `schedule` trigger does not
+      # fire, so nothing else would restart it.
+      #
+      # A dispatch here is queued in the same concurrency group
+      # (`cancel-in-progress: false`), so it waits and starts the moment this
+      # run ends, however it ends.  The end-of-job chain then replaces that
+      # pending run with a newer one; GitHub keeps one pending run per group,
+      # so the pair never doubles the cycle rate.
+      - name: queue the successor before the poll
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for i in 1 2 3; do
+            if gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false; then
+              echo "successor queued up front (attempt $i)"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::could not queue a successor up front; the end-of-job chain is still armed"
+
       - name: assert the pinned conversation is alive
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
