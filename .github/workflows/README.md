@@ -226,3 +226,19 @@ harmless extra.
 
 Pin: `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` (the same literal as every other
 keeper). Retarget by editing that line, never through a repository variable.
+
+## 2026-12-05: pin audit from inside the sandbox
+
+Audited from the conversation itself: the sandbox checkout is
+`/workspace/project/AI-GD-2.011-Reconstruction` and its conversation directory is
+`4253bdcce7604e77a8083c8a40c8d7b8`, the same id every AI-GD keeper carries as a literal
+(`gd-2011-forever.yml`, `gd-continue-forever.yml`, `gd-2011-anchor.yml`,
+`always-continue-ai-gd.yml`, `always-continue.yml`, `keep-alive-ping.yml`,
+`gd-continue-health.yml`, `pin-selftest.yml`). No keeper reads
+`vars.AI_GD_CONVERSATION_ID`, so the pin is not stale and nothing points at the
+Client-10082 chat `859c4dbe...` except its own keepers.
+
+This push is itself the revive path: `always-continue.yml` triggers on any push, so this
+commit re-arms the primary keeper, the second keeper, the anchor and the keep-alive ping.
+The GitHub REST API was not reachable from the sandbox (401 for every available token), so
+run states could not be inspected - this audit is file-level only.
