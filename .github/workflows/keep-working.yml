@@ -48,11 +48,13 @@ name: Keep OpenHands conversation working
 #
 # Conversation target:
 #   Pinned to CLIENT_10082_RECONSTRUCTION_ID, default
-#   859c4dbe3c074c438c84d22ab519cf9c. Two live conversations exist for this
-#   repository; discovery picked the older one and prompted the wrong chat.
-#   Discovery remains a fallback only when the pinned conversation is gone,
-#   with --discover-wait seconds to cover a new chat whose repository metadata
-#   has not populated yet.
+#   859c4dbe3c074c438c84d22ab519cf9c, which is the Client-10082 chat last
+#   verified live on 2026-12-22 against its own sandbox
+#   (/var/openhands/conversations held exactly that id).  An earlier note here
+#   said discovery had picked the older of two chats; that is resolved, and the
+#   pin is the correct one.  Discovery remains a fallback only when the pinned
+#   conversation is gone, with --discover-wait seconds to cover a new chat
+#   whose repository metadata has not populated yet.
 #
 # Continuation prompt:
 #   Versioned in .github/prompts/client-10082-continue.txt and passed with

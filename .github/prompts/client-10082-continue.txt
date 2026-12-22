@@ -5,6 +5,21 @@ You are the same agent in the same conversation and the same workspace. Do not s
 Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
 Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
 
+START HERE (state as of Part 15129, commit c2c35eb3e):
+  * `tail -n 30 RECON_PROGRESS.md` is authoritative; the highest PART_ number in
+    analysis/ is the last finished unit, and the next Part is that plus one.
+  * Last finished: Part 15129 - the function at 0x1580440 ends at 0x1580C84
+    (0x844 bytes), and 0x1580C88 starts a separate 0x70-frame callback
+    dispatcher.  Next address to decode: 0x1580D04 (the dispatcher's index
+    advance and loop close) - CONFIRM it against the image rather than trusting
+    this line, which may be stale by the time you read it.
+  * Open blockers: the key encoding; the eighth tap 0xBAEB has no identified
+    use (do not assign it one); Parts 14689-14693 in the UI area; the original
+    GUIButton TU; Parts 14085-14093; the 150 redefinitions.
+  * The taps are Q15 in the vector path (ushll #7 then sqdmulh) and Q8 in the
+    scalar path (mul then lsr #8); both end in a shared >>6.  Rows are always
+    nine samples, padded by replicating the last one.
+
 =====================================================================
 HARD RULES - NON-NEGOTIABLE. A run that breaks these is a FAILED run.
 =====================================================================
