@@ -5,37 +5,38 @@ You are the same agent in the same conversation and the same workspace. Do not s
 Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
 Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
 
-START HERE (state as of Part 15371, commit 297b911b7):
+START HERE (state as of Part 15374, commit ccb9e6907):
   * `tail -n 30 RECON_PROGRESS.md` is authoritative; the highest PART_ number in
     analysis/ is the last finished unit, and the next Part is that plus one.
-  * Frontier: 0x15963bc - the THIRD `0x1130 + (level>0 ? 4<<level : 0)` size
-    site.  CONFIRM it against the image rather than trusting this line, which
-    may be stale by the time you read it.
-  * Part 15371 closed a whole pipeline, all three bodies verified:
-      0x1596344 (120 B)  choose level (w2; NEGATIVE = "keep the stored one"),
-                         size = 0x1130 + 4<<level, bl 0x3f6d00(this,0,size),
-                         then TAIL-CALLS 0x159615c
-      0x159615c (144 B)  WITH STACK GUARD (mrs tpidr_el0 -> str -> cmp ->
-                         b.ne -> abort call 0x3f69a0).
-                         Compiled SEGMENTED range-based for, 8-byte elements,
-                         bl 0x159401c construct, bl 0x1594048 cleanup
-      0x15961f0 (336 B)  TAGGED-RECORD HISTOGRAM: tag at +0, four 256-entry
-                         counter arrays at +8/+0x408/+0x808 and via *(this),
-                         halfword-indexed 512-entry array for other tags,
-                         shared "compute address then ++" tail at 0x159632c
-    Object layout: counters run to +0xC08, LEVEL at +0xCA8 (gap 0xA0).
+  * Frontier: 0x15965b4.  CONFIRM it against the image rather than trusting this
+    line, which may be stale by the time you read it.
+  * OBJECT MODEL, now closed across four Parts (do not re-derive):
+      size/level idiom  0x1130 + (level>0 ? 4<<level : 0)   <- >=4 call sites
+      factory           0x1596414  allocate, initialise, set level+self-ptr
+      plain setter      0x15963bc  resize only, NO recount (no sign test)
+      wrapper           0x1596344  resolve level, resize, then tail-call the
+                                   range loop 0x159615c to recount
+      container         0x1596488  count blocks, ONE allocation of
+                                   count*(levelSize+0x27)+0x10, each block
+                                   32-byte aligned (add #0x1f; and #~0x1f)
+    Object layout: counters +8 / +0x408 / +0x808 end at +0xC08, LEVEL at +0xCA8,
+    PAYLOAD POINTER at +0xCD0 which is ALSO stored in the object's first word
+    (+0).  That self-pointer is why +0 is saved and restored around
+    bl 0x3f6d00 (the initialise call) - a resolved question, not a bug.
+    Container header: {size@+0, capacity@+4 (equal at birth), ptr-array@+8,
+    first-block@+0x10}.
   * CRITICAL DATA RULE: the .rodata TABLES ARE XOR-0xEC ENCRYPTED over the span
     0x187aec8..0x187b7c0 (PROVEN: 0x187b7c0 ^ 0xEC = 00 01 02 03 ...).  .text is
     already decrypted, and NEIGHBOURS 0x1877d48 / 0x1878004 / 0x187802c are
-    PLAINTEXT, so the key applies to a SPAN and not the whole segment.  Decode
-    before interpreting any table value; a raw read is ciphertext.
-  * Do NOT resurrect: "0x1130 = 100 x 44 records" (it is a CAPACITY base, settled
-    in Part 15371), or Part 15359's "-19 in Q8" table band (ciphertext artefact).
+    PLAINTEXT, so the key applies to a SPAN and not the whole segment.
+  * Do NOT resurrect: "0x1130 = 100 x 44 records" (it is a CAPACITY base), or
+    Part 15359's "-19 in Q8" table band (ciphertext artefact).
   * Open blockers: the key encoding; the eighth tap 0xBAEB has no identified use
     (do not assign it one); Parts 14689-14693 in the UI area; the original
     GUIButton TU; Parts 14085-14093; the 150 redefinitions; the 0x187803c
-    permutation (zigzag, Morton and both inverses already ruled out); who calls
-    0x1596344 (the top of this pipeline); the 0x1130-gap at +0xC08..+0xCA8.
+    permutation (zigzag, Morton and both inverses ruled out); the bodies of the
+    allocator 0x3f8b50 and the initialiser 0x3f6d00; what the +0xCD0 payload
+    holds; the +0xCAC..+0xCD0 36 bytes.
   * The taps are Q15 in the vector path (ushll #7 then sqdmulh) and Q8 in the
     scalar path (mul then lsr #8); both end in a shared >>6.  Rows are always
     nine samples, padded by replicating the last one.
