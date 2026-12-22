@@ -7,8 +7,9 @@ name: Keep Client 10082 sandbox alive (5-minute ping)
 # in keep-working.yml, which already targets the same repository.
 #
 # It is stateless and does not chain, so it cannot queue behind a long poll.
-# The target is pinned to the newer reconstruction conversation; discovery is
-# only a fallback when that conversation is gone.
+# --prefer-newest makes the touch follow the newest live Client-10082 chat, so a
+# NEW CHAT is kept alive instead of stranding on a pinned id that a later chat
+# replaces.  The pin below stays as the last-resort fallback.
 
 on:
   schedule:
@@ -41,5 +42,6 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --touch-only \
+            --prefer-newest \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio"

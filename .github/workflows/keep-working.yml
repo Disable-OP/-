@@ -105,6 +105,7 @@ jobs:
           fi
           python3 keep_working_cloud.py \
             --check \
+            --prefer-newest \
             --auth-backoff 0 \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio" \
@@ -133,6 +134,7 @@ jobs:
             --poll-seconds 10 \
             --idle-seconds 15 \
             --min-prompt-interval 60 \
+            --prefer-newest \
             --auth-backoff 600 \
             --discover-wait 120 \
             --repo "Disable-OP/Client-10082-Reconstructio" \
