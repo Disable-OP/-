@@ -105,6 +105,8 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: resolve the pin from .watchdog-pin
+        # A manual dispatch with conversation_id outranks the file for that run.
+        if: ${{ !github.event.inputs.conversation_id }}
         run: |
           set -u
           file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"

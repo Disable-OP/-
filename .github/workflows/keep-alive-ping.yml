@@ -103,9 +103,8 @@ jobs:
       - name: Force one keepalive touch
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          # Literal first on purpose: a stale AI_GD_CONVERSATION_ID variable
-          # once pointed this keepalive at another chat.
-          OH_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+          # The pin comes from the "resolve the pin" step above (file first,
+          # literal fallback); a step-level value here would win over it.
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."

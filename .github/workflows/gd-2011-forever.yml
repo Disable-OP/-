@@ -94,6 +94,8 @@ jobs:
       # cannot edit .github/workflows.  The literal below stays as the
       # fallback and is the value every run used before this step existed.
       - name: resolve the pin from .watchdog-pin
+        # A manual dispatch with conversation_id outranks the file for that run.
+        if: ${{ !github.event.inputs.conversation_id }}
         run: |
           set -u
           file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
