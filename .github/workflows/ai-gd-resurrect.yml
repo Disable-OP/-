@@ -1,0 +1,309 @@
+# Resurrection: the only workflow in this family allowed to create a chat.
+#
+# Written by an AI agent (OpenHands) on behalf of the repository owner.
+#
+# Every other AI-GD workflow keeps ONE pinned conversation alive and refuses to
+# replace it.  That is the right default - a replacement chat is a new sandbox
+# with no in-conversation context - but it also means a reaped sandbox ends the
+# reconstruction for good, with the whole family going red on a dead id.
+#
+# This workflow covers exactly that terminal case and nothing else:
+#   * it fires only when the pin does not resolve at all, or when its sandbox is
+#     MISSING / refuses resume AND the conversation has been untouched for
+#     STALE_HOURS, so a live-but-quiet run is never replaced;
+#   * it opens ONE replacement conversation on TARGET_REPO with the repository's
+#     own continuation prompt (plus a context-lost preamble), waits for it to be
+#     READY, commits its id to .watchdog-pin (the file every keeper now reads
+#     first, because a workflow's GITHUB_TOKEN cannot edit .github/workflows),
+#     sets the AI_GD_CONVERSATION_ID variable for operators, and dispatches the
+#     primary keeper so work resumes within seconds;
+#   * it never touches the dead chat, and a failed creation changes nothing.
+#
+# Required repository secret: OPENHANDS_API_KEY (same one the keepers use).
+
+name: AI-GD resurrect (replacement chat only when the pin is dead)
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only report what would happen"
+        required: false
+        default: "false"
+      force:
+        description: "Treat a quiet conversation as dead (skip STALE_HOURS)"
+        required: false
+        default: "false"
+
+concurrency:
+  group: ai-gd-resurrect
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # commit .watchdog-pin
+  actions: write    # dispatch the keeper and re-enable schedules
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  TARGET_BRANCH: main
+  API_BASE: https://app.all-hands.dev
+  STALE_HOURS: "3"
+  PIN_FALLBACK: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+
+jobs:
+  resurrect:
+    # Opt out by setting the repository variable AI_GD_ALLOW_RESURRECT=false.
+    if: ${{ vars.AI_GD_ALLOW_RESURRECT != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: decide whether the pin is dead, and how to replace it
+        id: decide
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import datetime, json, os, re, sys, time, urllib.error, urllib.request
+
+          KEY = os.environ["OPENHANDS_API_KEY"]
+          BASE = os.environ["API_BASE"].rstrip("/")
+          REPO = os.environ["TARGET_REPO"]
+          BRANCH = os.environ["TARGET_BRANCH"]
+          STALE = float(os.environ.get("STALE_HOURS", "3")) * 3600
+          DRY = (os.environ.get("DRY_RUN") or "").lower() in ("1", "true", "yes")
+          FORCE = (os.environ.get("FORCE") or "").lower() in ("1", "true", "yes")
+          norm = lambda s: re.sub(r"[^0-9a-f]", "", (s or "").lower())
+
+          def out(name, value):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+                  fh.write(f"{name}={value}\n")
+
+          def call(path, method="GET", body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(
+                  BASE + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + KEY,
+                           "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=45) as resp:
+                      raw = resp.read()
+                      return resp.status, (json.loads(raw) if raw else None)
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read().decode("utf-8", "replace")[:500]
+              except Exception as exc:  # noqa: BLE001 - network
+                  return 0, str(exc)
+
+          try:
+              pin = open(".watchdog-pin", encoding="utf-8").read()
+          except OSError:
+              pin = ""
+          pin = norm(pin) or norm(os.environ["PIN_FALLBACK"])
+          pin = "%s-%s-%s-%s-%s" % (pin[:8], pin[8:12], pin[12:16], pin[16:20], pin[20:])
+          print("pin:", pin)
+
+          def lookup():
+              code, body = call("/api/v1/app-conversations?ids=" + pin)
+              if code != 200:
+                  return None, code, body
+              items = body if isinstance(body, list) else []
+              for item in items:
+                  if item and norm(item.get("id")) == norm(pin):
+                      return item, 200, None
+              return None, 200, None
+
+          def age(stamp):
+              if not stamp:
+                  return 10 ** 9
+              try:
+                  then = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+              except ValueError:
+                  return 10 ** 9
+              return max(0.0, (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds())
+
+          conv, code, err = lookup()
+          if conv is None and code in (0, 404, 410):
+              # A single non-200 is not enough to declare a chat gone: ride out
+              # a runtime-api blip for one minute before creating anything.
+              print(f"lookup HTTP {code}; re-checking in 60 s")
+              time.sleep(60)
+              conv, code, err = lookup()
+
+          if conv is None and code not in (0, 404, 410):
+              print(f"::warning::lookup HTTP {code}: {str(err)[:300]}")
+              out("dead", "false")
+              sys.exit(0)
+
+          if conv is not None:
+              sandbox = (conv.get("sandbox_status") or "").upper()
+              exec_status = (conv.get("execution_status") or "").lower()
+              idle = age(conv.get("updated_at"))
+              print(f"pin alive as a record: sandbox={sandbox} exec={exec_status} idle={int(idle)}s")
+              if sandbox == "RUNNING" or exec_status == "running":
+                  print("pin is live; nothing to resurrect")
+                  out("dead", "false")
+                  sys.exit(0)
+              if sandbox not in ("MISSING", "PAUSED", "STOPPED", ""):
+                  print(f"pin sandbox is {sandbox}; leaving it to the keepers")
+                  out("dead", "false")
+                  sys.exit(0)
+              if sandbox == "MISSING":
+                  dead = True
+              else:
+                  rc, rb = call("/api/v1/sandboxes/%s/resume" % conv.get("sandbox_id"), method="POST")
+                  print(f"resume sandbox: HTTP {rc}")
+                  dead = rc in (404, 410)
+              if not dead:
+                  print("sandbox can still be resumed; the keepers own this chat")
+                  out("dead", "false")
+                  sys.exit(0)
+              if not FORCE and idle < STALE:
+                  print(f"chat dead but touched {int(idle)}s ago (< {int(STALE)}s); waiting")
+                  out("dead", "false")
+                  sys.exit(0)
+          else:
+              print(f"pin does not resolve (HTTP {code}); treating as dead")
+
+          if DRY:
+              print("::warning::dry run: a replacement conversation WOULD be created")
+              out("dead", "true")
+              out("new_id", "")
+              sys.exit(0)
+
+          # Idempotency: a previous run may have created a replacement but died
+          # before committing .watchdog-pin (push rejected, runner killed). Adopt
+          # that chat instead of opening a second one.
+          rc, listing = call("/api/v1/app-conversations/search?limit=40")
+          items = listing.get("items", []) if isinstance(listing, dict) else (listing or [])
+          for item in items:
+              repo = item.get("selected_repository") or ""
+              if isinstance(repo, dict):
+                  repo = repo.get("full_name") or ""
+              title = str(item.get("title") or "")
+              mine = (repo == REPO and "resurrected" in title.lower()
+                      and age(item.get("created_at")) < 7200
+                      and (item.get("sandbox_status") or "").upper() == "RUNNING")
+              if mine:
+                  adopted = norm(item.get("id"))
+                  adopted = "%s-%s-%s-%s-%s" % (adopted[:8], adopted[8:12], adopted[12:16],
+                                                adopted[16:20], adopted[20:])
+                  print(f"::notice::adopting the replacement a previous run already created: {adopted}")
+                  out("dead", "true")
+                  out("new_id", adopted)
+                  out("old_id", pin)
+                  sys.exit(0)
+
+          try:
+              prompt = open(".github/prompts/ai-gd-continue.txt", encoding="utf-8").read()
+          except OSError as exc:
+              print(f"::error::continuation prompt unreadable: {exc}")
+              sys.exit(1)
+          preamble = (
+              "CONTEXT WAS LOST, SO THIS IS A REPLACEMENT CONVERSATION.\n\n"
+              f"The previous chat was pinned to {pin} and its sandbox is gone, so it cannot be resumed. "
+              f"You are a fresh sandbox for {REPO} on branch {BRANCH}; the repository state (worklog.md, "
+              "TODO_next_round.json, metadata/function_db.json) is the whole handover. Do not look for the "
+              "old conversation and do not recreate it.\n\n"
+              "First two commands: `tail -c 6000 worklog.md` and `cat TODO_next_round.json`.\n\n")
+          title = "AI-GD 2.011 reconstruction (resurrected %s)" % datetime.datetime.now(
+              datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          payload = {
+              "initial_message": {"content": [{"type": "text", "text": preamble + prompt}]},
+              "selected_repository": REPO,
+              "selected_branch": BRANCH,
+              "title": title,
+          }
+          rc, body = call("/api/v1/app-conversations", method="POST", body=payload)
+          print(f"create conversation: HTTP {rc}")
+          if rc not in (200, 201):
+              print(f"::error::could not create the replacement: {str(body)[:400]}")
+              sys.exit(1)
+          start = body if isinstance(body, dict) else {}
+          new_id = norm(start.get("app_conversation_id") or "")
+          task_id = norm(start.get("id") or "") if not new_id else ""
+          if task_id:
+              deadline = time.time() + 480
+              while time.time() < deadline:
+                  rc, task = call("/api/v1/app-conversations/start-tasks?ids=" + task_id)
+                  item = task[0] if isinstance(task, list) and task else (task if isinstance(task, dict) else {})
+                  found = norm(item.get("app_conversation_id") or "")
+                  status = (item.get("status") or "").upper()
+                  print(f"start-task {status or '?'} app_conversation_id={found or '-'}")
+                  if found:
+                      new_id = found
+                      break
+                  if status in ("FAILED", "ERROR", "CANCELLED"):
+                      print(f"::error::start-task ended {status}")
+                      sys.exit(1)
+                  time.sleep(10)
+          if not new_id:
+              print("::error::no app_conversation_id came back; nothing was changed")
+              sys.exit(1)
+          new_id = "%s-%s-%s-%s-%s" % (new_id[:8], new_id[8:12], new_id[12:16], new_id[16:20], new_id[20:])
+          print(f"replacement conversation: {new_id}")
+          out("dead", "true")
+          out("new_id", new_id)
+          out("old_id", pin)
+          PY
+
+      - name: commit the new pin
+        if: steps.decide.outputs.dead == 'true' && steps.decide.outputs.new_id != ''
+        run: |
+          set -eu
+          printf '%s\n' "${{ steps.decide.outputs.new_id }}" > .watchdog-pin
+          git config user.name "openhands"
+          git config user.email "openhands@all-hands.dev"
+          git add .watchdog-pin
+          git commit -m "watchdog: resurrect AI-GD onto ${{ steps.decide.outputs.new_id }}
+
+          The previous pin ${{ steps.decide.outputs.old_id }} no longer has a resumable sandbox, so
+          ai-gd-resurrect.yml opened a replacement conversation with the repository continuation
+          prompt. The keepers read .watchdog-pin first, so they follow the new chat immediately.
+          (AI agent commit, on behalf of the repository owner.)"
+          pushed=0
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then pushed=1; break; fi
+            echo "push attempt $attempt rejected; rebasing on the remote tip"
+            git fetch -q origin main
+            git rebase -q origin/main || { git rebase --abort || true; exit 1; }
+            sleep 5
+          done
+          [ "$pushed" = "1" ] || { echo "::error::could not commit the new pin; the next run adopts this chat from the search API"; exit 1; }
+
+      - name: set the operator variable and start work
+        if: steps.decide.outputs.dead == 'true' && steps.decide.outputs.new_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_ID: ${{ steps.decide.outputs.new_id }}
+        run: |
+          gh variable set AI_GD_CONVERSATION_ID --body "$NEW_ID" -R "$GITHUB_REPOSITORY" \
+            || echo "::warning::could not set AI_GD_CONVERSATION_ID; .watchdog-pin is authoritative"
+          gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
+            || echo "::warning::dispatch failed; the 5-minute keeper picks the new pin up"
+
+      - name: report
+        if: always()
+        env:
+          DEAD: ${{ steps.decide.outputs.dead }}
+          NEW_ID: ${{ steps.decide.outputs.new_id }}
+        run: |
+          {
+            echo "## AI-GD resurrection"
+            echo "- pin dead: ${DEAD:-unknown}"
+            if [ -n "${NEW_ID:-}" ]; then
+              echo "- replacement: https://app.all-hands.dev/canvas/conversations/${NEW_ID}"
+            else
+              echo "- replacement: none"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

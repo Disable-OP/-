@@ -4,13 +4,25 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
-## The pin is a literal
+## Where the pin lives
 
-Every keeper carries the conversation id as a literal string. None of them
-reads `vars.AI_GD_CONVERSATION_ID` any more: while that variable existed it beat
-the literal in `${{ vars.X || '<literal>' }}`, so one stale value moved every
-keeper onto a different chat while the workflow files still looked correct.
-That was the "it continues the wrong conversation" failure.
+Exactly one conversation is continued, and its id is read in this order:
+
+1. `.watchdog-pin`, a committed one-line file at the repository root;
+2. the literal id inside each workflow, used only when that file is missing or
+   malformed.
+
+The file exists so an automatic resurrection can retarget the whole family:
+the `GITHUB_TOKEN` inside a workflow cannot edit `.github/workflows`, but it can
+commit `.watchdog-pin`. Every keeper logs a warning when the two disagree, and
+`pin-selftest.yml` fails when a keeper stops reading the file at all.
+
+None of the keepers reads `vars.AI_GD_CONVERSATION_ID` any more: while that
+variable existed it beat the literal in `${{ vars.X || '<literal>' }}`, so one
+stale value moved every keeper onto a different chat while the workflow files
+still looked correct. That was the "it continues the wrong conversation"
+failure. `ai-gd-resurrect.yml` writes the variable for operators, but nothing
+reads it.
 
 To retarget on purpose, dispatch `gd-2011-forever.yml` with
 `conversation_id=<id>`; the override lasts for that cycle and is written to the
@@ -36,6 +48,7 @@ every five minutes was the main source of noise and of contradictory state.
 | `gd-continue-forever.yml` | self-healing keeper: same job, but it re-resolves the target every cycle (pinned id, else the newest live conversation for the repo) and verifies that a turn actually started | 5-minute cron, self-dispatch chain, `repository_dispatch: continue-gd`, push |
 | `gd-2011-anchor.yml` | last-resort keeper: pure curl+jq, no checkout and no repository scripts, so a broken script in the other two cannot reach it; prompts only after 10 idle minutes | 10-minute cron, `repository_dispatch: anchor-gd`, push |
 | `keep-alive-ping.yml` | touch only, never prompts: keeps the sandbox out of the 20-minute idle reaper | 5-minute cron |
+| `ai-gd-resurrect.yml` | the one workflow allowed to create a chat: only when the pin does not resolve, or its sandbox is `MISSING`/unresumable and the chat has been untouched for three hours. It creates one replacement with the repository's continuation prompt, commits its id to `.watchdog-pin`, and dispatches the primary keeper | 30-minute cron, `workflow_dispatch` |
 
 The two keepers are independent implementations on independent chains, so a bug
 or a broken chain in one cannot stop the other. Both keep a cooldown measured
@@ -45,7 +58,9 @@ clock and the other one skips; they cannot double-prompt.
 Rules every keeper must follow:
 
 * never create a conversation and never create a sandbox - a deleted
-  conversation is reported and the run fails, it is not replaced;
+  conversation is reported and the run fails, it is not replaced; the single
+  exception is `ai-gd-resurrect.yml`, which is allowed to create one replacement
+  after the terminal case and nothing else;
 * never prompt while `execution_status` is `running`;
 * resume a `PAUSED` sandbox and `POST .../file/create_directory` on the
   workspace before prompting, because only the file/git/bash endpoints reset the

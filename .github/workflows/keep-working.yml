@@ -87,17 +87,21 @@ jobs:
       - name: Check out the watchdog
         uses: actions/checkout@v4
 
+      # The AI-GD chat is fenced out of discovery here. Read the fence from the
+      # pin file so a resurrected AI-GD chat is still excluded; the literal in
+      # each step stays as the fallback.
+      - name: refresh the AI-GD fence
+        run: |
+          set -u
+          pin="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$pin" in *[!0-9a-f-]*|'') pin="" ;; esac
+          echo "OH_AVOID_CONVERSATION_IDS=4253bdcc-e760-4e77-a808-3c8a40c8d7b8${pin:+,$pin}" >> "$GITHUB_ENV"
+
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           # Pinned target; discovery is only the fallback if this chat is gone.
           OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
-          # Mirror of the AI-GD fence: discovery must not switch onto the
-          # AI-GD chat (same repository).  Literal on purpose: a stale
-          # vars.AI_GD_CONVERSATION_ID would move the fence off the chat it is
-          # supposed to protect, and discovery could then prompt it with the
-          # Client-10082 continuation text.
-          OH_AVOID_CONVERSATION_IDS: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -118,12 +122,6 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
           OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
-          # Mirror of the AI-GD fence: discovery must not switch onto the
-          # AI-GD chat (same repository).  Literal on purpose: a stale
-          # vars.AI_GD_CONVERSATION_ID would move the fence off the chat it is
-          # supposed to protect, and discovery could then prompt it with the
-          # Client-10082 continuation text.
-          OH_AVOID_CONVERSATION_IDS: '4253bdcc-e760-4e77-a808-3c8a40c8d7b8'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."

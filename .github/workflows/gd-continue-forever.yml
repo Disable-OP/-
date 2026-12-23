@@ -98,6 +98,24 @@ jobs:
       # end-of-job chain then replaces the pending run with a newer one, so
       # GitHub keeps one pending run per group and the cycle rate does not
       # double.
+      - name: check out the pin file
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .watchdog-pin
+          sparse-checkout-cone-mode: false
+
+      - name: resolve the pin from .watchdog-pin
+        run: |
+          set -u
+          file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$file" in *[!0-9a-f-]*|'') file="" ;; esac
+          pin="${file:-4253bdcc-e760-4e77-a808-3c8a40c8d7b8}"
+          if [ -n "$file" ] && [ "$file" != "4253bdcc-e760-4e77-a808-3c8a40c8d7b8" ]; then
+            echo "::warning::.watchdog-pin ($file) differs from this file's literal (4253bdcc-e760-4e77-a808-3c8a40c8d7b8); the file wins"
+          fi
+          echo "PINNED_CONVERSATION_ID=$pin" >> "$GITHUB_ENV"
+          echo "continuing $pin"
+
       - name: queue the successor before the poll
         continue-on-error: true
         env:

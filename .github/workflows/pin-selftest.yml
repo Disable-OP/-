@@ -63,6 +63,19 @@ jobs:
       - name: Check out the watchdog repository
         uses: actions/checkout@v4
 
+      - name: resolve the pin from .watchdog-pin
+        run: |
+          set -u
+          file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$file" in *[!0-9a-f-]*|'') file="" ;; esac
+          pin="${file:-4253bdcc-e760-4e77-a808-3c8a40c8d7b8}"
+          if [ -n "$file" ] && [ "$file" != "4253bdcc-e760-4e77-a808-3c8a40c8d7b8" ]; then
+            echo "::warning::.watchdog-pin ($file) differs from this file's literal (4253bdcc-e760-4e77-a808-3c8a40c8d7b8); the file wins"
+          fi
+          echo "PIN_LITERAL=$pin" >> "$GITHUB_ENV"
+          echo "continuing $pin"
+
+
       # The keepers no longer read any repository variable: each one carries
       # the pin as a literal, so a stale `AI_GD_CONVERSATION_ID` can no longer
       # move them to another chat.  This check is kept as a warning so an
@@ -108,6 +121,8 @@ jobs:
           # keepers moved to .github/workflows-disabled on 2026-12-19; scanning
           # a file that is not there reports a phantom "renamed" failure.
           AI_GD_WORKFLOWS = [
+              "always-continue-ai-gd.yml",
+              "gd-2011-anchor.yml",
               "gd-2011-forever.yml",
               "gd-continue-forever.yml",
               "keep-alive-ping.yml",
@@ -139,12 +154,17 @@ jobs:
               ids |= {norm(x) for x in re.findall(r"\b[0-9a-f]{32}\b", scanned)}
               ids.discard("")
               foreign = sorted(i for i in ids if i not in (norm(PIN), norm(AVOID)))
-              if norm(PIN) not in ids:
+              reads_file = ".watchdog-pin" in text
+              if norm(PIN) not in ids and not reads_file:
                   problems.append(f"{name}: does not contain the pin {PIN}")
-              if foreign:
+              if foreign and not reads_file:
                   # A different conversation id in a watchdog is exactly the
-                  # drift this job exists to catch.
+                  # drift this job exists to catch - unless the workflow reads
+                  # .watchdog-pin, in which case the ids in the file are only
+                  # the fallback literals left behind by a resurrection.
                   problems.append(f"{name}: carries foreign conversation id(s) {foreign}")
+              elif foreign:
+                  rows.append((f"{name} fallbacks", "stale literal ok", ",".join(foreign)))
               rows.append((name, "ok" if norm(PIN) in ids and not foreign else "DRIFT",
                            ",".join(foreign) or "-"))
 

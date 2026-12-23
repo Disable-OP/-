@@ -87,6 +87,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The pin lives in a committed file so an automatic resurrection can move
+      # it: the GITHUB_TOKEN inside a workflow cannot edit .github/workflows.
+      # The literal stays as the fallback and is what every run used before.
+      - name: resolve the pin from .watchdog-pin
+        run: |
+          set -u
+          file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$file" in *[!0-9a-f-]*|'') file="" ;; esac
+          pin="${file:-4253bdcc-e760-4e77-a808-3c8a40c8d7b8}"
+          if [ -n "$file" ] && [ "$file" != "4253bdcc-e760-4e77-a808-3c8a40c8d7b8" ]; then
+            echo "::warning::.watchdog-pin ($file) differs from this file's literal (4253bdcc-e760-4e77-a808-3c8a40c8d7b8); the file wins"
+          fi
+          echo "PIN_LITERAL=$pin" >> "$GITHUB_ENV"
+          echo "continuing $pin"
+
       - name: continue the pinned conversation
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
