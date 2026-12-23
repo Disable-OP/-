@@ -26,6 +26,13 @@ name: AI-GD resurrect (replacement chat only when the pin is dead)
 on:
   schedule:
     - cron: "*/30 * * * *"
+  # A committed pin change is exactly when this workflow should re-check, and
+  # keep-alive-ping asserts that every keeper carries a push trigger.
+  push:
+    branches: [main]
+    paths:
+      - ".watchdog-pin"
+      - ".github/workflows/ai-gd-resurrect.yml"
   workflow_dispatch:
     inputs:
       dry_run:
