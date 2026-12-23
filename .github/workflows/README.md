@@ -257,3 +257,25 @@ This push is itself the revive path: `always-continue.yml` triggers on any push,
 commit re-arms the primary keeper, the second keeper, the anchor and the keep-alive ping.
 The GitHub REST API was not reachable from the sandbox (401 for every available token), so
 run states could not be inspected - this audit is file-level only.
+
+## Cadence: how "always continue" is wired now
+
+`always-continue-ai-gd.yml` is the authoritative keeper for this chat. It runs for
+`DURATION_SECONDS=900`, touching the sandbox every 300 s (the runtime-api reap is 1200 s), and
+posts `.github/prompts/ai-gd-continue.txt` as soon as the conversation has been stopped for
+`COOLDOWN_SECONDS=180`. It then chains a fresh run after `CHAIN_DELAY_SECONDS=30`, so the gap
+between two supervision windows is half a minute instead of four.
+
+The conversation's own `updated_at` is the prompt lease: a keeper only prompts when the last
+update is older than its cooldown, so when one keeper posts, every other keeper sees a fresh
+stamp and stays quiet. That is why the cooldown can be short without double-prompting - the
+lock is server-side state, not a local timer.
+
+`gd-conversation-health.yml` is the auditor: it re-reads the pin, resumes a paused sandbox,
+touches it, and dispatches the keepers when the chat has been idle for
+`IDLE_PROMPT_SECONDS=300` with no keeper run live. It chains itself every 120 s.
+
+Everything else (`gd-continue-forever`, `gd-2011-forever`, `gd-2011-anchor`, `always-continue`,
+`keep-alive-ping`, `watchdog-guard`, `watchdog-sentinel`, `pin-selftest`) is a backstop: it only
+matters when the two workflows above are both dead, which is the state the guard and sentinel
+raise.

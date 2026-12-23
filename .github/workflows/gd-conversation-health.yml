@@ -64,9 +64,9 @@ env:
   TOUCH_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   KEEPERS: gd-continue-forever.yml always-continue-ai-gd.yml
   RESURRECT: ai-gd-resurrect.yml
-  IDLE_PROMPT_SECONDS: "1800"
+  IDLE_PROMPT_SECONDS: "300"
   LIVE_WINDOW_SECONDS: "1800"
-  CHAIN_DELAY_SECONDS: "600"
+  CHAIN_DELAY_SECONDS: "120"
 
 jobs:
   health:
@@ -107,7 +107,7 @@ jobs:
           FALLBACK = os.environ.get("PIN_FALLBACK", "").strip()
           TARGET_REPO = os.environ.get("TARGET_REPO", "")
           TOUCH_PATH = os.environ.get("TOUCH_PATH", "")
-          IDLE = float(os.environ.get("IDLE_PROMPT_SECONDS", "1800"))
+          IDLE = float(os.environ.get("IDLE_PROMPT_SECONDS", "300"))
           LIVE_WINDOW = float(os.environ.get("LIVE_WINDOW_SECONDS", "1800"))
           KEEPERS = os.environ.get("KEEPERS", "").split()
           RESURRECT = os.environ.get("RESURRECT", "").strip()
@@ -269,7 +269,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep "${CHAIN_DELAY_SECONDS:-600}"
+          sleep "${CHAIN_DELAY_SECONDS:-120}"
           code=000
           for attempt in 1 2 3 4 5 6; do
             code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
