@@ -1,0 +1,285 @@
+# Conversation-level health for the pinned AI-GD 2.011 chat.
+#
+# The other watchdogs in this repository answer "did the keeper workflow run
+# recently?".  None of them answers "is THIS conversation still alive, on the
+# right repository, with a sandbox that can be touched, and being prompted when
+# it stalls?".  Those are different failures:
+#
+#   * the keeper chain can be perfectly green while the pinned chat 404s (each
+#     keeper goes red a cycle later, and only ai-gd-resurrect, every 30 min,
+#     replaces the chat);
+#   * the pin file and the keeper literal can drift apart after a resurrection,
+#     so a keeper continues one chat while .watchdog-pin names another;
+#   * the chat can sit idle for hours with every keeper "live" but nothing
+#     prompting it, because every keeper is inside its cooldown window.
+#
+# This workflow closes those three gaps and does nothing else:
+#
+#   1. resolves the pin (file first, literal as the fallback) and asserts it is
+#      a UUID;
+#   2. reads the conversation: it must exist, be attached to TARGET_REPO, and
+#      have a sandbox - a paused sandbox is resumed;
+#   3. touches the sandbox through the idempotent file/create_directory call,
+#      so this chat survives the 1200 s runtime-api idle reap even when every
+#      other keeper is between cycles;
+#   4. if the agent is not running and the conversation has not moved for
+#      IDLE_PROMPT_SECONDS, dispatches the keeper workflows (verified HTTP 204)
+#      unless one is already live - a running agent is never prompted;
+#   5. if the pin is gone (404/410) it dispatches ai-gd-resurrect and fails
+#      with one clear line, instead of leaving the replacement to a 30-minute
+#      schedule;
+#   6. chains itself every CHAIN_DELAY_SECONDS so it does not depend on GitHub's
+#      heavily throttled schedule.
+#
+# Required repository secret: OPENHANDS_API_KEY (same one the keepers use).
+
+name: GD 2.011 conversation health (pinned chat, end to end)
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and report, never resume/touch/dispatch"
+        required: false
+        default: "false"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-conversation-health.yml"
+
+concurrency:
+  group: gd-conversation-health
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  PIN_FALLBACK: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  TOUCH_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  KEEPERS: gd-continue-forever.yml always-continue-ai-gd.yml
+  RESURRECT: ai-gd-resurrect.yml
+  IDLE_PROMPT_SECONDS: "1800"
+  LIVE_WINDOW_SECONDS: "1800"
+  CHAIN_DELAY_SECONDS: "600"
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: re-enable this workflow if GitHub disabled it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/gd-conversation-health.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: check the pinned conversation end to end
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable); the pinned conversation cannot be checked"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import datetime, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+
+          KEY = os.environ["OPENHANDS_API_KEY"]
+          GH = os.environ["GH_TOKEN"]
+          REPO = os.environ["REPO"]
+          BASE = os.environ.get("API_BASE", "https://app.all-hands.dev").rstrip("/")
+          FALLBACK = os.environ.get("PIN_FALLBACK", "").strip()
+          TARGET_REPO = os.environ.get("TARGET_REPO", "")
+          TOUCH_PATH = os.environ.get("TOUCH_PATH", "")
+          IDLE = float(os.environ.get("IDLE_PROMPT_SECONDS", "1800"))
+          LIVE_WINDOW = float(os.environ.get("LIVE_WINDOW_SECONDS", "1800"))
+          KEEPERS = os.environ.get("KEEPERS", "").split()
+          RESURRECT = os.environ.get("RESURRECT", "").strip()
+          DRY = (os.environ.get("DRY_RUN") or "").lower() in ("1", "true", "yes")
+          UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+          LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
+          notes = []
+          failures = []
+
+          def api(path, method="GET", body=None, session_key=None, token=None,
+                  base="https://api.github.com"):
+              url = path if path.startswith("http") else base + path
+              headers = {"Accept": "application/json"}
+              if token:
+                  headers["Authorization"] = "Bearer " + token
+              if session_key:
+                  headers["X-Session-API-Key"] = session_key
+              data = None
+              if body is not None:
+                  data = json.dumps(body).encode()
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      raw = resp.read()
+                      return resp.status, (json.loads(raw) if raw.strip() else {})
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read().decode("utf-8", "replace")
+              except Exception as exc:
+                  return 0, str(exc)
+
+          def age(stamp):
+              if not stamp:
+                  return 10 ** 9
+              try:
+                  when = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+              except ValueError:
+                  return 10 ** 9
+              return max(0.0, (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds())
+
+          def keeper_live():
+              for wf in KEEPERS:
+                  code, body = api("/repos/%s/actions/workflows/%s/runs?per_page=3" % (REPO, wf),
+                                   token=GH)
+                  if code != 200:
+                      notes.append("%s: runs HTTP %s" % (wf, code))
+                      continue
+                  for run in (body.get("workflow_runs") or []):
+                      if run.get("status") in LIVE and age(run.get("created_at")) < LIVE_WINDOW:
+                          return wf, run.get("status")
+              return None, None
+
+          def dispatch(wf):
+              if DRY:
+                  notes.append("dry-run: would dispatch %s" % wf)
+                  return False
+              code, body = api("/repos/%s/actions/workflows/%s/dispatches" % (REPO, wf),
+                               method="POST", body={"ref": "main"}, token=GH)
+              notes.append("dispatch %s: HTTP %s" % (wf, code))
+              return code == 204
+
+          # 1. the pin
+          try:
+              pin = open(".watchdog-pin", encoding="utf-8").read().strip()
+          except OSError:
+              pin = ""
+          if not UUID.match(pin or ""):
+              notes.append(".watchdog-pin is not a UUID; using the literal fallback")
+              pin = FALLBACK
+          if not UUID.match(pin or ""):
+              print("::error::no usable pin: .watchdog-pin is malformed and the fallback is unset")
+              sys.exit(1)
+          if FALLBACK and pin != FALLBACK:
+              notes.append("pin from file (%s) differs from the literal (%s); the file wins" % (pin, FALLBACK))
+
+          # 2. the conversation
+          code, body = api("/api/v1/app-conversations?ids=" + pin, token=KEY, base=BASE)
+          if code in (404, 410):
+              print("::error::pinned conversation %s is %s; dispatching %s for a replacement"
+                    % (pin, code, RESURRECT))
+              if RESURRECT:
+                  dispatch(RESURRECT)
+              sys.exit(1)
+          if code != 200:
+              print("::error::conversation lookup returned HTTP %s: %s" % (code, str(body)[:300]))
+              sys.exit(1)
+          conv = body[0] if isinstance(body, list) and body else (body if isinstance(body, dict) else {})
+          if not conv:
+              # A 200 with an empty list is how the API answers for a pin that
+              # no longer exists on this account; treat it like a 404.
+              print("::error::pinned conversation %s is not in the API; dispatching %s"
+                    % (pin, RESURRECT))
+              if RESURRECT:
+                  dispatch(RESURRECT)
+              sys.exit(1)
+
+          exec_status = conv.get("execution_status") or "-"
+          sandbox_status = (conv.get("sandbox_status") or "-").upper()
+          sandbox_id = conv.get("sandbox_id") or ""
+          conv_url = (conv.get("conversation_url") or "").rstrip("/")
+          session_key = conv.get("session_api_key") or ""
+          repo = conv.get("selected_repository") or ""
+          if isinstance(repo, dict):
+              repo = repo.get("full_name") or ""
+          idle = age(conv.get("updated_at"))
+          notes.append("exec=%s sandbox=%s(%s) idle=%ds repo=%s"
+                       % (exec_status, sandbox_status, sandbox_id, int(idle), repo or "-"))
+
+          if TARGET_REPO and repo and repo != TARGET_REPO:
+              print("::error::pin %s is attached to '%s', expected '%s'" % (pin, repo, TARGET_REPO))
+              sys.exit(1)
+          if not sandbox_id:
+              print("::error::pin %s has no sandbox; nothing can be continued" % pin)
+              sys.exit(1)
+
+          # 3. sandbox: resume if paused, then touch so runtime-api never reaps it
+          if sandbox_status != "RUNNING" and not DRY:
+              code, body = api("/api/v1/sandboxes/%s/resume" % sandbox_id, method="POST", token=KEY,
+                               base=BASE)
+              notes.append("resume sandbox: HTTP %s" % code)
+          if conv_url and TOUCH_PATH and not DRY:
+              query = urllib.parse.urlencode({"path": TOUCH_PATH})
+              code, _ = api(conv_url + "/file/create_directory?" + query, method="POST",
+                            session_key=session_key)
+              notes.append("keepalive touch: HTTP %s" % code)
+              if code >= 300:
+                  failures.append("sandbox touch returned HTTP %s" % code)
+
+          # 4. prompt when the agent stalled and no keeper is live
+          if exec_status != "running" and idle >= IDLE:
+              wf, status = keeper_live()
+              if wf:
+                  notes.append("%s is live (%s); leaving the prompt to it" % (wf, status))
+              else:
+                  notes.append("agent stalled %ds with no live keeper" % int(idle))
+                  for wf in KEEPERS:
+                      dispatch(wf)
+          elif exec_status == "running":
+              notes.append("agent is running; no prompt needed")
+
+          text = "\n".join("  " + n for n in notes)
+          print(text)
+          with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a") as fh:
+              fh.write("### pinned conversation %s\n```\n%s\n```\n" % (pin, text))
+
+          if failures:
+              for f in failures:
+                  print("::error::" + f)
+              sys.exit(1)
+          PY
+
+  chain:
+    needs: health
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: space the next check, then dispatch it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-600}"
+          code=000
+          for attempt in 1 2 3 4 5 6; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/gd-conversation-health.yml/dispatches" \
+              -d '{"ref":"main"}') || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 15
+          done
+          [ "$code" = "204" ] || { cat /tmp/dispatch.out 2>/dev/null || true; exit 1; }

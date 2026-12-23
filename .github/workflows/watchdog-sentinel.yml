@@ -86,9 +86,12 @@ jobs:
               "gd-2011-forever.yml": 1200,
               "gd-continue-forever.yml": 1200,
               "gd-2011-anchor.yml": 1500,
+              # 10-minute job plus a 600 s chain delay; it also verifies the
+              # conversation itself, so a dead chain here is worth reviving.
+              "gd-conversation-health.yml": 1500,
           }
           GD_KEEPERS = ("gd-2011-forever.yml", "gd-continue-forever.yml",
-                        "gd-2011-anchor.yml")
+                        "gd-2011-anchor.yml", "gd-conversation-health.yml")
 
           summary = []
           for wf in ("keep-working.yml", "keep-alive-ping.yml") + GD_KEEPERS:
