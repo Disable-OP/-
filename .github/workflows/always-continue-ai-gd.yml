@@ -85,8 +85,27 @@ jobs:
   continue:
     runs-on: ubuntu-latest
     timeout-minutes: 14
+    outputs:
+      key_present: ${{ steps.key.outputs.present }}
     steps:
       - uses: actions/checkout@v4
+
+      # The one thing that cannot be reconstructed from inside this repository.
+      # Without the key every cycle is red and *nothing* is continued, so the
+      # chain below is gated on this output: a missing key fails once per cron
+      # tick instead of spawning a 24/7 chain of red runs, and
+      # keeper-key-alarm.yml files an issue a human will see.
+      - name: check the API key is present
+        id: key
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          if [ -n "${OPENHANDS_API_KEY:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::error::OPENHANDS_API_KEY is not set; the conversation cannot be continued (see keeper-key-alarm.yml)"
+          fi
 
       # The pin lives in a committed file so an automatic resurrection can move
       # it: the GITHUB_TOKEN inside a workflow cannot edit .github/workflows.
@@ -276,7 +295,9 @@ jobs:
 
   chain:
     needs: continue
-    if: always() && !cancelled()
+    # No key, no chain: the 5-minute cron is the retry, and chaining without a
+    # key only multiplies red runs that cancel each other.
+    if: always() && !cancelled() && needs.continue.outputs.key_present == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

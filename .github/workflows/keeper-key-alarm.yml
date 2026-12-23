@@ -1,0 +1,78 @@
+# The keeper cannot continue anything without OPENHANDS_API_KEY.
+#
+# On 2026-12-23 every keeper run in this repository went red in its first
+# seconds with "OPENHANDS_API_KEY is not set" while the chain job kept
+# dispatching the next run, so the repository looked busy (a fresh run always
+# in flight) and nothing was being continued at all.  A red run is easy to miss;
+# an open issue is not.
+#
+# This workflow needs no OpenHands credential itself.  Every 30 minutes it looks
+# at the same environment the keepers use and: files one issue when the key is
+# missing (repeating the timestamp a few times then going quiet), and closes it
+# when the key is back.
+#
+# Use a secret, never a variable: this repository is public and repository
+# variables are world-readable.
+
+name: Keeper key alarm
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: keeper-key-alarm
+  cancel-in-progress: false
+
+jobs:
+  alarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: check the key
+        id: key
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+        run: |
+          if [ -n "${OPENHANDS_API_KEY:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: raise or clear the alarm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRESENT: ${{ steps.key.outputs.present }}
+        run: |
+          set -u
+          title="keeper is blind: OPENHANDS_API_KEY is not set"
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" \
+                  --json number,title --jq '.[] | select(.title == "'"$title"'") | .number' | head -1)
+          if [ "$PRESENT" != "true" ]; then
+            body=$(printf '%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s' \
+              "The keepers in this repository cannot continue the AI-GD conversation: OPENHANDS_API_KEY is not set, so every run is red and no message is ever posted." \
+              "Fix it with admin rights, one step:" \
+              "    gh secret set OPENHANDS_API_KEY --repo $GITHUB_REPOSITORY" \
+              "or: Settings -> Secrets and variables -> Actions -> New repository secret." \
+              "Add it as a *secret*, not a variable: this repository is public and variables are readable by anyone." \
+              "This issue is closed automatically the next time the alarm checks and finds the key.")
+            if [ -z "$num" ]; then
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            else
+              gh issue comment "$num" --repo "$GITHUB_REPOSITORY" \
+                --body "Still missing as of $(date -u +%Y-%m-%dT%H:%M:%SZ)."
+            fi
+          else
+            if [ -n "$num" ]; then
+              gh issue close "$num" --repo "$GITHUB_REPOSITORY" \
+                --comment "OPENHANDS_API_KEY is set again; the keepers can continue."
+            else
+              echo "key present, no alarm open"
+            fi
+          fi

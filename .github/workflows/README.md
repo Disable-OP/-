@@ -4,6 +4,35 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
+## 2026-12-23: the key that was missing
+
+Every keeper run went red within seconds with
+
+    ::error::OPENHANDS_API_KEY is not set (secret or variable); the conversation cannot be continued
+
+and the `chain` job of `always-continue-ai-gd.yml` kept dispatching the next run
+anyway. The repository therefore always had a run in flight - `total_count 808`
+and climbing - while not one message was ever posted to the pinned chat. A red
+run that is immediately replaced by another red run looks like health.
+
+Two changes:
+
+* `always-continue-ai-gd.yml` now publishes `key_present` from a first step and
+  gates `chain` on it, so a missing key fails once per cron tick (5 minutes)
+  instead of chaining 24/7.
+* `keeper-key-alarm.yml` (new, every 30 minutes, no OpenHands credential of its
+  own) files the issue *keeper is blind: OPENHANDS_API_KEY is not set* with the
+  one command that fixes it, comments on it while it stays missing, and closes
+  it when the key is back.
+
+The key itself is the one thing this repository cannot reconstruct from inside:
+an Actions secret can only be created by an admin of this repository. Until it
+exists, every keeper here is decorative.
+
+    gh secret set OPENHANDS_API_KEY --repo Disable-OP/-
+
+Use a secret, not a variable - this repository is public.
+
 ## Where the pin lives
 
 Exactly one conversation is continued, and its id is read in this order:
