@@ -122,6 +122,7 @@ jobs:
           # workflow can do that for a disabled one.
           for wf in gd-2011-forever.yml gd-continue-forever.yml \
                     gd-2011-anchor.yml keep-alive-ping.yml \
+                    always-continue-ai-gd.yml ai-gd-resurrect.yml \
                     watchdog-guard.yml watchdog-sentinel.yml; do
             if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
                  >/dev/null 2>&1; then
