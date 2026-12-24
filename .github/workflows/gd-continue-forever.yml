@@ -5,8 +5,9 @@
 #
 # Every cycle:
 #   1. re-enables this workflow if GitHub disabled the schedule;
-#   2. resolves the conversation: pinned id -> newest live conversation for
-#      TARGET_REPO -> hard failure (never creates a conversation or a sandbox);
+#   2. resolves the conversation: the pinned id only.  It never falls back to
+#      "the newest live chat for TARGET_REPO" and never creates a conversation
+#      or a sandbox - a missing pin is a hard failure for a human to fix;
 #   3. resumes a PAUSED sandbox and touches the workspace, because only the
 #      file/git/bash endpoints reset the 20-minute idle reaper;
 #   4. does nothing while execution_status is running;
@@ -14,8 +15,7 @@
 #      COOLDOWN_SECONDS since the conversation's own updated_at;
 #   6. verifies that a turn actually started (a 2xx with a paused agent is not a
 #      continuation).  A 400/404 is retried on the same conversation after a
-#      30 s wait; the newest live chat is used only when the pin no longer
-#      exists at all;
+#      30 s wait; there is no hand-off to any other conversation;
 #   7. chains the next cycle 4 minutes later, so the loop does not depend on
 #      cron (GitHub throttles and disables schedules on quiet repos).
 #
@@ -217,28 +217,6 @@ jobs:
                    for x in os.environ.get("AVOID_CONVERSATION_IDS", "").split(",")
                    if x.strip()}
 
-          def newest_live():
-              status, body = api("GET", "/api/v1/app-conversations/search?limit=50")
-              if status != 200 or not isinstance(body, dict):
-                  print("search failed: %s %s" % (status, str(body)[:160]))
-                  return None
-              best = None
-              for c in body.get("items") or []:
-                  if c.get("selected_repository") != target_repo:
-                      continue
-                  if re.sub(r"[^0-9a-f]", "", str(c.get("id") or "").lower()) in avoid:
-                      print("skipping fenced conversation %s" % c.get("id"))
-                      continue
-                  if c.get("sandbox_status") not in ("RUNNING", "PAUSED"):
-                      continue
-                  age = age_of(c.get("updated_at") or c.get("created_at")) or 10 ** 9
-                  if best is None or age < best[0]:
-                      best = (age, c.get("id"))
-              if not best:
-                  return None
-              # Search results omit conversation_url/session_api_key: refetch by id.
-              return fetch(best[1])
-
           fallback = os.environ.get("FALLBACK_CONVERSATION_ID", "").strip()
           conv = fetch(pinned) if pinned else None
           if conv is None and pinned:
@@ -259,7 +237,7 @@ jobs:
                     % (pinned, conv.get("selected_repository"), target_repo))
               conv = None
           if not conv and fallback and fallback != pinned:
-              print("pinned %s unusable; falling back to %s" % (pinned, fallback))
+              print("pinned %s unusable; falling back to the literal %s" % (pinned, fallback))
               conv = fetch(fallback)
               pinned = fallback
           if conv:
@@ -269,13 +247,16 @@ jobs:
                   print("::warning::sandbox is %s; only the OpenHands runtime can rebuild it"
                         % conv.get("sandbox_status"))
           else:
-              print("pinned %s is MISSING; resolving the newest live conversation for %s"
-                    % (pinned, target_repo))
-              conv = newest_live()
-              if not conv:
-                  print("::error::no live conversation for %s; refusing to create one" % target_repo)
-                  sys.exit(1)
-              print("resolved %s" % conv.get("id"))
+              # Never discover.  "The pin is missing, use the newest live chat"
+              # is exactly how this keeper ended up continuing a DIFFERENT
+              # conversation: one transient 404, or one newer chat the user
+              # opened, and every later cycle followed the wrong one.  The pin
+              # is the only conversation this keeper may touch, so a missing
+              # pin is a hard failure that needs a human, not a hand-off.
+              print("::error::pinned conversation %s is MISSING from the API; this keeper "
+                    "only ever continues the pinned chat, so it stops here. Re-pin by hand "
+                    "(.watchdog-pin + PINNED_CONVERSATION_ID) if it was really deleted." % pinned)
+              sys.exit(1)
 
           cid = conv.get("id")
           idle = age_of(conv.get("updated_at"))
@@ -351,11 +332,10 @@ jobs:
                         % (cid, again.get("execution_status"), again.get("sandbox_status")))
                   code = post(cid, backoff=(0,))
               else:
-                  alt = newest_live()
-                  if alt and alt.get("id") != cid:
-                      print("pin %s is gone; falling back to %s" % (cid, alt.get("id")))
-                      cid = alt["id"]
-                      code = post(cid)
+                  # The pin is really gone.  Do NOT jump to another chat.
+                  print("::error::pinned conversation %s disappeared between the resume "
+                        "and the retry; this keeper never continues a different chat" % cid)
+                  sys.exit(1)
           if not (200 <= code < 300):
               print("::error::send-message failed (%s)" % code)
               sys.exit(1)
