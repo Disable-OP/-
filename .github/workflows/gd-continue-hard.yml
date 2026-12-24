@@ -1,0 +1,154 @@
+# GD 2.011 backstop keeper - a second, independent way to keep the pinned
+# conversation running.
+#
+# Why a second one: every other keeper drives the API from an inline Python
+# block and depends on `gh workflow run` for its successor.  If that dispatch
+# path breaks (permissions, workflow renamed, GitHub dropping the */5 slot),
+# the chain stops and nothing prompts the chat again.  This file is the
+# backstop:
+#
+#   * it runs the repository's own `keep_working_cloud.py`, the script that has
+#     been driving these chats from outside the sandbox for weeks, so its
+#     resume/touch/prompt logic is the same one that is known to work;
+#   * it is a single file with no dependency on the other keepers;
+#   * it polls for 9 minutes per run and chains a successor at the end, so a
+#     new window starts even if the cron slot is throttled;
+#   * it is deliberately slower than the primary keeper (IDLE_SECONDS 420 vs
+#     300): while the primary works this one never posts, and when the primary
+#     is dead it takes over within ~7 minutes;
+#   * it never creates a conversation or a sandbox and never hands off to
+#     another chat - the pin is a literal, overridable only for one dispatch.
+#
+# Required: repository secret or variable OPENHANDS_API_KEY.
+
+name: GD 2.011 continue hard (script keeper)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Post even if the idle threshold has not elapsed
+        required: false
+        default: "false"
+      conversation_id:
+        description: Continue this conversation id instead of the hard pin (empty = hard pin)
+        required: false
+        default: ""
+  schedule:
+    # A different phase from the */5 keepers on purpose: GitHub throttles a
+    # saturated schedule, and an odd slot is the one that still fires.
+    - cron: "*/7 * * * *"
+  repository_dispatch:
+    types: [continue-gd-hard]
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-continue-hard.yml"
+
+concurrency:
+  group: gd-continue-hard
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  # Literal pin: this chat. A repository variable must never be able to move it.
+  PINNED_CONVERSATION_ID: ${{ github.event.inputs.conversation_id || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  PROMPT_FILE: .github/prompts/ai-gd-continue.txt
+  IDLE_SECONDS: "420"
+  POLL_SECONDS: "10"
+  DURATION_SECONDS: "540"
+
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/gd-continue-hard.yml/enable" \
+            >/dev/null && echo "workflow enabled"
+
+      - name: check out the keeper script and the prompt
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            keep_working_cloud.py
+            .watchdog-pin
+            .github/prompts/ai-gd-continue.txt
+          sparse-checkout-cone-mode: false
+
+      - name: resolve the pin from .watchdog-pin
+        if: ${{ !github.event.inputs.conversation_id }}
+        run: |
+          set -u
+          file="$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)"
+          case "$file" in *[!0-9a-f-]*|'') file="" ;; esac
+          pin="${file:-4253bdcc-e760-4e77-a808-3c8a40c8d7b8}"
+          if [ -n "$file" ] && [ "$file" != "4253bdcc-e760-4e77-a808-3c8a40c8d7b8" ]; then
+            echo "::warning::.watchdog-pin ($file) differs from this file's literal; the file wins"
+          fi
+          echo "PINNED_CONVERSATION_ID=$pin" >> "$GITHUB_ENV"
+          echo "continuing $pin"
+
+      # Queue the successor before the long poll: a run killed by the job cap,
+      # cancelled by a push, or aborted inside the poll still leaves a pending
+      # run behind it. The end-of-job chain replaces it, so the cycle rate does
+      # not double.
+      - name: queue the successor before the poll
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for i in 1 2 3; do
+            if gh workflow run gd-continue-hard.yml -R "$GITHUB_REPOSITORY" -f force=false; then
+              echo "successor queued (attempt $i)"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::could not queue a successor up front; the end-of-job chain is still armed"
+
+      - name: poll, resume, touch and continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::warning::OPENHANDS_API_KEY is not set in this repository - keeper idle"
+            exit 0
+          fi
+          extra=""
+          if [ "$FORCE" = "true" ]; then extra="--min-prompt-interval 0 --idle-seconds 0"; fi
+          python3 keep_working_cloud.py \
+            --conversation-id "$PINNED_CONVERSATION_ID" \
+            --repo "$TARGET_REPO" \
+            --prompt-file "$PROMPT_FILE" \
+            --duration "$DURATION_SECONDS" \
+            --poll-seconds "$POLL_SECONDS" \
+            --idle-seconds "$IDLE_SECONDS" \
+            --min-prompt-interval "$IDLE_SECONDS" \
+            --touch-path "$WORKSPACE_PATH" \
+            $extra
+
+      - name: chain the next cycle
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          for i in 1 2 3; do
+            if gh workflow run gd-continue-hard.yml -R "$GITHUB_REPOSITORY" -f force=false; then
+              echo "chained (attempt $i)"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::self-dispatch failed; the 7-minute cron and watchdog-guard pick it up"

@@ -129,6 +129,7 @@ jobs:
               "keep-working.yml",
               "pin-selftest.yml",
               "gd-continue-health.yml",
+              "gd-continue-hard.yml",
           ]
 
           problems = []

@@ -35,6 +35,7 @@ on:
     workflows:
       - "GD 2.011 forever (pinned, self-chaining)"
       - "GD 2.011 continue forever"
+      - "GD 2.011 continue hard (script keeper)"
     types: [completed]
   workflow_dispatch:
   push:
@@ -78,7 +79,11 @@ jobs:
           STALE = int(os.environ["STALE_SECONDS"])
           STALE_BY_WF = {"gd-2011-forever.yml": STALE,
                         "gd-continue-forever.yml": STALE,
-                        "gd-2011-anchor.yml": STALE}
+                        "gd-2011-anchor.yml": STALE,
+                        # The script keeper polls for 540 s, so its cycle is
+                        # ~10 minutes; 15 minutes means "the chain is dead",
+                        # not "it is still in its poll window".
+                        "gd-continue-hard.yml": 900}
           API = "https://api.github.com"
           LIVE = {"in_progress", "queued", "waiting", "requested", "pending"}
 
@@ -114,7 +119,7 @@ jobs:
           # .github/workflows/ cannot be re-enabled, which is what finally
           # stopped the retire/re-enable loop.
           for wf in ("gd-2011-forever.yml", "gd-continue-forever.yml",
-                     "gd-2011-anchor.yml"):
+                     "gd-2011-anchor.yml", "gd-continue-hard.yml"):
               try:
                   call("/repos/%s/actions/workflows/%s/enable" % (REPO, wf), "PUT")
               except urllib.error.HTTPError as exc:

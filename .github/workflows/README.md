@@ -115,7 +115,8 @@ this repository), so a missing pin fails loudly instead of continuing the
 wrong conversation. `pin-selftest.yml` still looks at the variable, but only to warn
 that a leftover value should be deleted.
 
-Two workflows prompt it and one only touches it. Everything else that used to
+Three workflows prompt it (the third is a slow backstop behind the other two)
+and one only touches it. Everything else that used to
 drive the same conversation is retired (`disabled_manually`, see the table at
 the bottom) and must not be re-enabled: six keepers posting the same prompt
 every five minutes was the main source of noise and of contradictory state.
@@ -125,6 +126,7 @@ every five minutes was the main source of noise and of contradictory state.
 | `gd-2011-forever.yml` | primary keeper: checks status, resumes a paused sandbox, touches the workspace, prompts when idle | 5-minute cron, self-dispatch chain, `repository_dispatch: gd-2011-continue`, push |
 | `gd-continue-forever.yml` | self-healing keeper: same job, but it re-resolves the target every cycle (pinned id, else the newest live conversation for the repo) and verifies that a turn actually started | 5-minute cron, self-dispatch chain, `repository_dispatch: continue-gd`, push |
 | `gd-2011-anchor.yml` | last-resort keeper: pure curl+jq, no checkout and no repository scripts, so a broken script in the other two cannot reach it; prompts only after 10 idle minutes | 10-minute cron, `repository_dispatch: anchor-gd`, push |
+| `gd-continue-hard.yml` | backstop keeper: runs the repository's own `keep_working_cloud.py` (resume, touch, prompt) against the same pin, with no dependency on the other keepers' inline API code. Deliberately slower (prompts only after 7 idle minutes), so while the primary is alive it never posts | 7-minute cron, self-dispatch chain queued up front and at the end, `workflow_run` revive through `watchdog-guard.yml`, `repository_dispatch: continue-gd-hard` |
 | `keep-alive-ping.yml` | touch only, never prompts: keeps the sandbox out of the 20-minute idle reaper | 5-minute cron |
 | `gd-2011-follow-pin.yml` | pin only, never prompts: moves `.watchdog-pin` to the newest live chat for the target repository so the keepers follow the chat the user actually opened, even after its agent has stopped | 15-minute cron, self-dispatch chain, `workflow_dispatch` (`dry_run`) |
 | `ai-gd-resurrect.yml` | the one workflow allowed to create a chat: only when the pin does not resolve, or its sandbox is `MISSING`/unresumable and the chat has been untouched for three hours. It creates one replacement with the repository's continuation prompt, commits its id to `.watchdog-pin`, and dispatches the primary keeper | 30-minute cron, `workflow_dispatch` |
