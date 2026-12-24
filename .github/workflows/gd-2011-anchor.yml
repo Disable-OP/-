@@ -223,3 +223,25 @@ jobs:
           done
           echo "::error::posted a continuation but execution_status never became running"
           exit 1
+
+  # The */10 schedule is not dependable: GitHub throttles high-frequency crons and
+  # can disable the schedule on a repository whose only activity is scheduled runs.
+  # The primary keepers self-chain, so the net must too - otherwise a cron outage
+  # leaves the pinned conversation stopped while every other keeper is also idle.
+  # The delay holds this run's concurrency slot, so the dispatched run starts after
+  # this one ends instead of racing it.
+  chain:
+    needs: anchor
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: re-dispatch this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          sleep 420
+          gh workflow run gd-2011-anchor.yml -R "$GITHUB_REPOSITORY" \
+            --ref "${GITHUB_REF_NAME:-main}" -f force=false
+          echo "re-dispatched gd-2011-anchor"
