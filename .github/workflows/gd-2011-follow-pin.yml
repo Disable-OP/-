@@ -1,0 +1,212 @@
+# Keep .watchdog-pin pointed at the chat the user is actually in.
+#
+# The keepers in this repository all continue ONE conversation, read from
+# .watchdog-pin.  resolve_ai_gd_conversation.py already follows a chat whose
+# execution_status is `running`, so a new chat is picked up while its agent is
+# working - but the moment that agent stops, the chat becomes idle, the
+# resolver falls back to the pin, and the keepers go back to prompting the OLD
+# chat while the browser sits in the new one.
+#
+# This workflow closes that gap and does nothing else:
+#
+#   * it never prompts, never resumes a sandbox, never creates a conversation
+#     or a sandbox - the keepers do all of that;
+#   * it only rewrites .watchdog-pin, which a workflow's GITHUB_TOKEN is
+#     allowed to do (it cannot edit .github/workflows);
+#   * it moves the pin only to a conversation for TARGET_REPO that is not
+#     MISSING and whose updated_at is NEWER than the current pin's, so a stale
+#     chat can never take the pin back;
+#   * it is self-contained (urllib only, no repository scripts), so a broken
+#     script elsewhere cannot stop it from keeping the pin truthful.
+#
+# Required repository secret: OPENHANDS_API_KEY.
+
+name: GD 2.011 follow the newest chat (pin only, never prompts)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report the decision without committing .watchdog-pin"
+        required: false
+        default: "false"
+  schedule:
+    - cron: "*/15 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-2011-follow-pin.yml"
+
+concurrency:
+  group: gd-2011-follow-pin
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  API_BASE: https://app.all-hands.dev
+  PIN_FILE: .watchdog-pin
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  # Chats that belong to this repository but must never be continued.
+  AVOID: 41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15,859c4dbe3c074c438c84d22ab519cf9c
+  CHAIN_DELAY_SECONDS: "120"
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: re-enable this workflow if GitHub disabled it
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/gd-2011-follow-pin.yml/enable" \
+            >/dev/null && echo "workflow enabled"
+
+      - name: move .watchdog-pin to the newest live chat
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable); cannot read the conversation list"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          base = os.environ["API_BASE"].rstrip("/")
+          key = os.environ["OPENHANDS_API_KEY"]
+          repo = os.environ["TARGET_REPO"]
+          pin_file = os.environ["PIN_FILE"]
+          literal = os.environ["PIN_LITERAL"]
+          avoid = {c.strip().replace("-", "").lower()
+                   for c in os.environ["AVOID"].split(",") if c.strip()}
+
+          def norm(cid):
+              return str(cid or "").replace("-", "").lower()
+
+          def dash(cid):
+              cid = norm(cid)
+              return (f"{cid[:8]}-{cid[8:12]}-{cid[12:16]}-{cid[16:20]}-{cid[20:]}"
+                      if len(cid) == 32 else cid)
+
+          def get(path):
+              req = urllib.request.Request(
+                  base + path, headers={"Authorization": "Bearer " + key,
+                                        "Accept": "application/json"})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return r.status, json.loads(r.read().decode() or "{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, {"error": e.read()[:200].decode(errors="replace")}
+              except Exception as e:
+                  return 0, {"error": f"{type(e).__name__}: {e}"}
+
+          try:
+              with open(pin_file) as fh:
+                  pin = dash(fh.read().strip())
+          except FileNotFoundError:
+              pin = dash(literal)
+          if not pin:
+              pin = dash(literal)
+
+          status, body = get("/api/v1/app-conversations/search?limit=100")
+          if status != 200:
+              print("::warning::conversation search failed (%s): %s" % (status, str(body)[:160]))
+              sys.exit(0)
+          items = body.get("items") if isinstance(body, dict) else body
+          cands = [it for it in (items or [])
+                   if isinstance(it, dict)
+                   and it.get("selected_repository") == repo
+                   and norm(it.get("id")) not in avoid]
+          if not cands:
+              print("::warning::no conversation found for %s; keeping %s" % (repo, pin))
+              sys.exit(0)
+          cands.sort(key=lambda it: str(it.get("updated_at") or ""), reverse=True)
+
+          status, body = get("/api/v1/app-conversations?ids=" + pin)
+          current = None
+          if status == 200:
+              if isinstance(body, list):
+                  current = body[0] if body else None
+              elif isinstance(body, dict) and body.get("id"):
+                  current = body
+          pin_updated = str((current or {}).get("updated_at") or "")
+          print("pin %s: sandbox=%s execution=%s updated_at=%s" % (
+              pin, (current or {}).get("sandbox_status"),
+              (current or {}).get("execution_status"), pin_updated or "-"))
+
+          best = None
+          for it in cands:
+              cid = dash(it.get("id"))
+              if norm(cid) == norm(pin):
+                  continue
+              if str(it.get("sandbox_status") or "").upper() == "MISSING":
+                  continue
+              # Only a chat that has been touched more recently than the pin may
+              # take it over, so a stale chat can never win.
+              if pin_updated and str(it.get("updated_at") or "") <= pin_updated:
+                  continue
+              best = it
+              break
+
+          if not best:
+              print("::notice::pin %s is already the newest live chat for %s" % (pin, repo))
+              sys.exit(0)
+
+          new = dash(best.get("id"))
+          print("::notice::handing the pin over: %s -> %s (updated %s, sandbox=%s)" % (
+              pin, new, best.get("updated_at"), best.get("sandbox_status")))
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as fh:
+                  fh.write(f"* pin: `{pin}` -> `{new}` (updated {best.get('updated_at')})\n")
+          if os.environ.get("DRY_RUN", "false").strip().lower() == "true":
+              print("dry run: not writing %s" % pin_file)
+              sys.exit(0)
+          with open(pin_file, "w") as fh:
+              fh.write(new + "\n")
+          PY
+
+      - name: commit the new pin
+        env:
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          set -u
+          [ "$DRY_RUN" = "true" ] && { echo "dry run: nothing to commit"; exit 0; }
+          if git diff --quiet -- "$PIN_FILE"; then
+            echo "pin unchanged"
+            exit 0
+          fi
+          git config user.name "openhands-watchdog"
+          git config user.email "openhands@all-hands.dev"
+          git add "$PIN_FILE"
+          git commit -q -m "watchdog: follow $(cat "$PIN_FILE")"
+          # Another watchdog may have pushed in the meantime; rebase and retry
+          # rather than failing the cycle.
+          for attempt in 1 2 3; do
+            git pull --rebase --quiet origin main || true
+            if git push -q origin HEAD:main; then
+              echo "::notice::.watchdog-pin now $(cat "$PIN_FILE")"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::could not push the new pin; the next cycle will retry"
+
+      - name: chain the next cycle
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep "${CHAIN_DELAY_SECONDS:-120}"
+          gh workflow run gd-2011-follow-pin.yml -R "$GITHUB_REPOSITORY" \
+            || echo "::warning::self-dispatch failed; the 15-minute cron will pick it up"

@@ -51,6 +51,21 @@ exists, every keeper here is decorative.
 
 Use a secret, not a variable - this repository is public.
 
+### The pin follows the chat, not the other way round
+
+`resolve_ai_gd_conversation.py --prefer-running` follows a chat while its agent
+is `running`, but once that agent stops the chat is only idle and the resolver
+falls back to the pin - so a freshly opened chat would stop being continued the
+moment it finished a turn, while the keepers went back to the old one.
+
+`gd-2011-follow-pin.yml` closes that gap. It never prompts, never resumes and
+never creates anything; it only rewrites `.watchdog-pin`, which a workflow's
+`GITHUB_TOKEN` is allowed to do. It moves the pin only to a conversation for
+`Disable-OP/AI-GD-2.011-Reconstruction` that is not `MISSING` and whose
+`updated_at` is strictly newer than the current pin's, so a stale chat can
+never take the pin back. It is urllib-only on purpose: a broken script in the
+other keepers cannot stop it from keeping the pin truthful.
+
 ## Where the pin lives
 
 Exactly one conversation is continued, and its id is read in this order:
@@ -95,6 +110,7 @@ every five minutes was the main source of noise and of contradictory state.
 | `gd-continue-forever.yml` | self-healing keeper: same job, but it re-resolves the target every cycle (pinned id, else the newest live conversation for the repo) and verifies that a turn actually started | 5-minute cron, self-dispatch chain, `repository_dispatch: continue-gd`, push |
 | `gd-2011-anchor.yml` | last-resort keeper: pure curl+jq, no checkout and no repository scripts, so a broken script in the other two cannot reach it; prompts only after 10 idle minutes | 10-minute cron, `repository_dispatch: anchor-gd`, push |
 | `keep-alive-ping.yml` | touch only, never prompts: keeps the sandbox out of the 20-minute idle reaper | 5-minute cron |
+| `gd-2011-follow-pin.yml` | pin only, never prompts: moves `.watchdog-pin` to the newest live chat for the target repository so the keepers follow the chat the user actually opened, even after its agent has stopped | 15-minute cron, self-dispatch chain, `workflow_dispatch` (`dry_run`) |
 | `ai-gd-resurrect.yml` | the one workflow allowed to create a chat: only when the pin does not resolve, or its sandbox is `MISSING`/unresumable and the chat has been untouched for three hours. It creates one replacement with the repository's continuation prompt, commits its id to `.watchdog-pin`, and dispatches the primary keeper | 30-minute cron, `workflow_dispatch` |
 
 The two keepers are independent implementations on independent chains, so a bug
