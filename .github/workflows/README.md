@@ -4,23 +4,39 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
-## The keeper follows the chat that is running
+## The pin is locked to one conversation
 
-`gd-2011-forever.yml` used to call the resolver with `--always-pinned`: the pin
-was continued for as long as it existed, even while a newer chat for the same
-repository was RUNNING. Starting a new chat therefore left the keeper prompting
-the old one while the browser sat in a chat nothing continued. It now calls the
-resolver with `--prefer-running`:
+Every keeper here continues exactly one conversation, named by `.watchdog-pin`:
+`4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
+`Disable-OP/AI-GD-2.011-Reconstruction`, workspace
+`/workspace/project/AI-GD-2.011-Reconstruction` (the sandbox moved from
+`/home/z/my-project`; there is no `/home/z` here unless
+`scripts/bootstrap_env.sh` creates the shim).
 
-* a conversation whose `execution_status` is `running` is continued - that is
-  the chat the user is in;
-* when nothing is running, the pin from `.watchdog-pin` is kept, and
-  `keep_working_cloud.py` resumes its paused sandbox;
-* the keeper never rewrites the pin, so a hand-off lasts only while a chat is
-  actually running and `pin-selftest.yml` still sees a stable pin.
+`gd-2011-follow-pin.yml` used to *move* the pin to the newest chat for the
+repository, and `gd-2011-forever.yml` used to resolve with `--prefer-running`.
+Both meant a second chat - a resurrected sandbox, a conversation opened by
+hand - could silently take the pin, and the keepers would go on prompting a
+chat the user was not in.
 
-`gd-continue-forever.yml` already re-resolved every cycle, so the two keepers
-now agree on the target instead of driving different chats.
+Both are now locks:
+
+* `gd-2011-forever.yml` resolves with `--always-pinned`: the pin is continued
+  for as long as it exists, whatever its sandbox status (PAUSED is resumable);
+* `gd-2011-follow-pin.yml` is a pin lock: it never follows a newer chat, it
+  forces `.watchdog-pin` back to `PIN_LITERAL` whenever anything else changes
+  it, and it refuses to lock to an id whose sandbox is `MISSING` (a dead pin
+  would make every keeper red forever);
+* `always-continue-ai-gd.yml` reads the same file, touches
+  `/workspace/project/AI-GD-2.011-Reconstruction` once the sandbox is idle
+  (the runtime pauses a sandbox at 20 minutes of idle) and posts the
+  continuation message;
+* nothing rewrites the pin except the lock, so the whole family converges on
+  one conversation.
+
+Moving to a new chat is now a deliberate act: change `PIN_LITERAL` in
+`gd-2011-follow-pin.yml` and `always-continue-ai-gd.yml`, or run
+`set-gd-pin.yml`.
 
 ## 2026-12-23: the key that was missing
 
