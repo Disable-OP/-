@@ -1,16 +1,23 @@
-# Point the GD 2.011 keepers at a conversation, from the Actions UI.
+# Point every GD 2.011 keeper at a conversation, from the Actions UI.
 #
 # Written by an AI agent (OpenHands) on behalf of the repository owner.
 #
-# The keepers read the target from the repository variable
-# AI_GD_CONVERSATION_ID and fall back to a literal id when it is unset:
+# The keepers are pin-only by design: each one carries the target as a literal
+# and reads `.watchdog-pin` as the authority.  A repository variable is NOT
+# consulted - one stale `vars.AI_GD_CONVERSATION_ID` is what moved the family
+# onto a different chat, and pin-selftest.yml fails if any keeper reads it.
 #
-#   PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '<literal>' }}
+# So retargeting means rewriting the pin in the repository, which is what this
+# workflow does:
 #
-# So retargeting never needs a file edit - run this workflow with the id of the
-# conversation you want continued.  It validates the id against the API first,
-# writes the variable, then dispatches the primary keeper so the change takes
-# effect within seconds instead of at the next cron tick.
+#   1. validates the id against the API (it must exist and be visible);
+#   2. replaces the old pin - read from `.watchdog-pin` - with the new id in
+#      `.watchdog-pin`, every `.github/workflows/*.yml`, and the root `*.py` /
+#      `*.md` that document it, then commits and pushes to the default branch;
+#   3. writes `AI_GD_CONVERSATION_ID` too, only so the operator variable cannot
+#      drift into a warning from pin-selftest;
+#   4. dispatches the primary keeper (`gd-continue-forever.yml`) so the new pin
+#      takes effect in seconds instead of at the next cron tick.
 #
 # It never prompts the conversation, never creates one, and never creates a
 # sandbox.
@@ -26,7 +33,7 @@ on:
         description: "Conversation id to continue (32 hex chars, dashes optional)"
         required: true
       dry_run:
-        description: "Only validate, do not write the variable"
+        description: "Only validate, do not rewrite the pin"
         required: false
         default: "false"
 
@@ -35,13 +42,13 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  actions: write   # write the repository variable and dispatch the keeper
-  contents: read
+  actions: write   # write the operator variable and dispatch the keeper
+  contents: write  # rewrite the pin files and push
 
 jobs:
   set-pin:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - name: validate the conversation id
         id: validate
@@ -82,25 +89,85 @@ jobs:
               fh.write("conversation_id=%s\n" % cid)
           PY
 
-      - name: write the repository variable
+      - name: check out the pin files
+        if: github.event.inputs.dry_run != 'true'
+        uses: actions/checkout@v4
+
+      - name: rewrite the pin everywhere it is read
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          CID: ${{ steps.validate.outputs.conversation_id }}
+        run: |
+          set -u
+          python3 - <<'PY'
+          import glob, os, sys
+          new = os.environ["CID"].strip()
+          new_bare = new.replace("-", "")
+          pin_file = ".watchdog-pin"
+          old = open(pin_file, encoding="utf-8").read().strip()
+          old_bare = old.replace("-", "")
+          if old_bare.lower() == new_bare.lower():
+              print("already pinned to %s" % new)
+              sys.exit(0)
+          if len(old_bare) != 32:
+              print("::error::.watchdog-pin does not hold a conversation id: %r" % old)
+              sys.exit(1)
+          targets = [pin_file]
+          targets += sorted(glob.glob(".github/workflows/*.yml"))
+          targets += sorted(glob.glob("*.py")) + sorted(glob.glob("*.md"))
+          changed = []
+          for path in dict.fromkeys(targets):
+              if not os.path.isfile(path):
+                  continue
+              text = open(path, encoding="utf-8").read()
+              out = text.replace(old, new).replace(old_bare, new_bare)
+              if out != text:
+                  open(path, "w", encoding="utf-8").write(out)
+                  changed.append(path)
+          if not changed:
+              print("::error::the old pin %s was not found in any file" % old)
+              sys.exit(1)
+          print("rewrote %d file(s): %s" % (len(changed), ", ".join(changed)))
+          with open(os.environ["GITHUB_ENV"], "a") as fh:
+              fh.write("OLD_PIN=%s\n" % old)
+          PY
+
+      - name: commit and push
         if: github.event.inputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CID: ${{ steps.validate.outputs.conversation_id }}
         run: |
           set -u
-          if gh variable set AI_GD_CONVERSATION_ID --body "$CID" -R "$GITHUB_REPOSITORY"; then
-            echo "AI_GD_CONVERSATION_ID = $CID"
-          else
-            echo "::warning::could not write the variable (token lacks the actions scope)."
-            echo "::warning::set it by hand: gh variable set AI_GD_CONVERSATION_ID --body $CID -R $GITHUB_REPOSITORY"
-            exit 1
+          git config user.name  "openhands"
+          git config user.email "openhands@all-hands.dev"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+            exit 0
           fi
+          git commit -q -m "pin: continue ${CID} (was ${OLD_PIN})
+
+          Co-authored-by: openhands <openhands@all-hands.dev>"
+          branch="${GITHUB_REF_NAME:-main}"
+          git push origin "HEAD:${branch}"
+
+      - name: keep the operator variable in step
+        if: github.event.inputs.dry_run != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CID: ${{ steps.validate.outputs.conversation_id }}
+        run: |
+          # Nothing reads this any more; it exists so pin-selftest's warning
+          # step does not fire on a variable left over from the old design.
+          gh variable set AI_GD_CONVERSATION_ID --body "$CID" -R "$GITHUB_REPOSITORY" \
+            || echo "::warning::could not write the operator variable (harmless: the pin is in the files)"
 
       - name: dispatch the primary keeper
         if: github.event.inputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
+          gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
             || echo "::warning::dispatch failed; the 5-minute cron picks the new pin up"
