@@ -342,3 +342,28 @@ Everything else (`gd-continue-forever`, `gd-2011-forever`, `gd-2011-anchor`, `al
 `keep-alive-ping`, `watchdog-guard`, `watchdog-sentinel`, `pin-selftest`) is a backstop: it only
 matters when the two workflows above are both dead, which is the state the guard and sentinel
 raise.
+
+## 2026-12-24: the keepers are pin-locked again
+
+`gd-2011-forever.yml` called the resolver with `--prefer-running`, so any
+conversation for `Disable-OP/AI-GD-2.011-Reconstruction` whose agent happened to
+be `running` at the top of a cycle became the target. With more than one live
+chat for the repository that is a race, and the loser is the pinned chat the
+user is actually reading. The workflow now calls `--always-pinned`:
+
+* the id in `.watchdog-pin` is continued for as long as it exists - a second
+  running chat cannot pull the keepers off it;
+* only a missing pin, a `MISSING` sandbox or an unresolvable id hands off, and
+  then only to the newest live chat for the same repository;
+* `gd-continue-forever.yml` already preferred the pin, so the two keepers now
+  agree by construction instead of by timing.
+
+A newly opened chat is still picked up, but deterministically: the pin is moved
+to it by `gd-2011-follow-pin.yml` (or by hand), never by a keeper guessing.
+To retarget immediately, dispatch `gd-2011-forever.yml` with
+`conversation_id=<id>`, or write the id to `.watchdog-pin`.
+
+The workspace is `/workspace/project/AI-GD-2.011-Reconstruction` in the current
+sandbox image; `/home/z/my-project` no longer exists. The keepers already prefer
+the path the conversation reports for its repository and fall back to
+`/workspace`, so the moved checkout does not need a variable.

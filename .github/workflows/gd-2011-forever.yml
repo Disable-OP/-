@@ -18,11 +18,13 @@
 #   * the chain step runs with `always() && !cancelled()`, so a failed
 #     continue job still dispatches the next cycle;
 #   * it never creates a conversation or a sandbox.  The resolver is called
-#     with --prefer-running: the conversation whose execution_status is
-#     `running` (the chat the user is actually in) is continued, and the pin
-#     is kept whenever nothing is running.  --always-pinned used to keep a
-#     dead chat while a new one was live, which is how the keepers ended up
-#     prompting a different conversation than the one in the browser;
+#     with --always-pinned: the pin in .watchdog-pin is continued for as long
+#     as it exists, and only a missing pin (or a MISSING sandbox) hands off to
+#     the newest live chat.  --prefer-running used to follow whatever chat was
+#     `running` at the moment of the cycle, so a second live chat for the same
+#     repository could pull every keeper off the pinned conversation.  The pin
+#     itself follows the newest chat through gd-2011-follow-pin.yml, so a
+#     freshly opened chat is picked up without any keeper guessing;
 #   * it never prompts a running conversation - keep_working_cloud.py checks
 #     execution_status and --min-prompt-interval suppresses duplicates when
 #     the other watchdogs fire at the same time;
@@ -210,7 +212,7 @@ jobs:
             --repo "$TARGET_REPO" \
             --pinned "$PINNED_CONVERSATION_ID" \
             --avoid "41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15,859c4dbe3c074c438c84d22ab519cf9c" \
-            --prefer-running \
+            --always-pinned \
             --github-env "$GITHUB_ENV"
           echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
 
