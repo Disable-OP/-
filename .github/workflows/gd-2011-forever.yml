@@ -17,10 +17,12 @@
 #   * it re-enables every GD schedule on each run, so a suspended cron heals;
 #   * the chain step runs with `always() && !cancelled()`, so a failed
 #     continue job still dispatches the next cycle;
-#   * it never creates a conversation or a sandbox, and never leaves the pin:
-#     the resolver is called with --always-pinned, which keeps this exact
-#     conversation for as long as it exists and only hands off when it is
-#     gone (a deleted conversation cannot be continued);
+#   * it never creates a conversation or a sandbox.  The resolver is called
+#     with --prefer-running: the conversation whose execution_status is
+#     `running` (the chat the user is actually in) is continued, and the pin
+#     is kept whenever nothing is running.  --always-pinned used to keep a
+#     dead chat while a new one was live, which is how the keepers ended up
+#     prompting a different conversation than the one in the browser;
 #   * it never prompts a running conversation - keep_working_cloud.py checks
 #     execution_status and --min-prompt-interval suppresses duplicates when
 #     the other watchdogs fire at the same time;
@@ -208,7 +210,7 @@ jobs:
             --repo "$TARGET_REPO" \
             --pinned "$PINNED_CONVERSATION_ID" \
             --avoid "41350910571241c3b604c5523a732b97,baae75371b3b46dc9dd50169200b7a15,859c4dbe3c074c438c84d22ab519cf9c" \
-            --always-pinned \
+            --prefer-running \
             --github-env "$GITHUB_ENV"
           echo "continuing ${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
 
@@ -219,7 +221,7 @@ jobs:
           CONV="${OH_CONVERSATION_ID:-$PINNED_CONVERSATION_ID}"
           echo "### continuing $CONV" >> "$GITHUB_STEP_SUMMARY"
           if [ "$CONV" != "$PINNED_CONVERSATION_ID" ]; then
-            echo "::warning::resolver moved off the pin to $CONV (the pin is gone)" \
+            echo "::notice::continuing $CONV instead of the pin $PINNED_CONVERSATION_ID (it is the chat that is running; the pin stays for when nothing is)" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           # Deliberately no `gh variable set`: a repository variable is what

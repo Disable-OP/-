@@ -4,6 +4,24 @@ One OpenHands conversation is continued here: the Geometry Dash 2.011
 reconstruction chat `4253bdcc-e760-4e77-a808-3c8a40c8d7b8` in
 `Disable-OP/AI-GD-2.011-Reconstruction`.
 
+## The keeper follows the chat that is running
+
+`gd-2011-forever.yml` used to call the resolver with `--always-pinned`: the pin
+was continued for as long as it existed, even while a newer chat for the same
+repository was RUNNING. Starting a new chat therefore left the keeper prompting
+the old one while the browser sat in a chat nothing continued. It now calls the
+resolver with `--prefer-running`:
+
+* a conversation whose `execution_status` is `running` is continued - that is
+  the chat the user is in;
+* when nothing is running, the pin from `.watchdog-pin` is kept, and
+  `keep_working_cloud.py` resumes its paused sandbox;
+* the keeper never rewrites the pin, so a hand-off lasts only while a chat is
+  actually running and `pin-selftest.yml` still sees a stable pin.
+
+`gd-continue-forever.yml` already re-resolved every cycle, so the two keepers
+now agree on the target instead of driving different chats.
+
 ## 2026-12-23: the key that was missing
 
 Every keeper run went red within seconds with
