@@ -12,14 +12,21 @@
 #   * schedule */5      - best effort; the chain is the real driver
 #   * push (any path)   - every commit to this repository is a heartbeat
 #   * workflow_run      - a keeper finishing re-arms the next cycle even when
-#                         that keeper's own chain step failed
+#                         that keeper's own chain step failed.  Every keeper in
+#                         the repository is listed, not just the three
+#                         self-chaining ones, so a cancelled or timed-out
+#                         health/pin/keep-working run also re-arms the chain
 #   * issue_comment     - a human lever: comment `/continue` on any issue or
 #                         pull request in this repository
 #   * repository_dispatch revive-gd | continue-gd - any external token
 #   * workflow_dispatch - manual, with the same inputs as the keeper
 #
 # It never prompts a conversation, never creates one, and never resumes a
-# sandbox: it only dispatches the keepers, which own that logic.
+# sandbox: it only dispatches the keepers, which own that logic.  The dispatch
+# is idempotent: when a keeper run is already queued or running the cycle logs
+# that and dispatches nothing, so overlapping triggers cannot make GitHub
+# cancel a pending run (one pending run per concurrency group) and cannot
+# multiply the keepers.
 
 name: Always continue (reviver)
 
@@ -43,10 +50,24 @@ on:
   issue_comment:
     types: [created]
   workflow_run:
+    # Every keeper in this repository re-arms the next cycle when it finishes,
+    # so a dead chain, a cancelled run or a keeper whose own chain step failed
+    # is revived by whichever one completed last.  The dispatch step below is
+    # idempotent (it skips when a keeper run is already queued or running), so
+    # listing more names adds triggers without adding churn.
+    #
+    # These are workflow *display names* (`name:` in the keeper file), not file
+    # names - GitHub matches workflow_run.workflows against the display name.
+    # pin-selftest.yml asserts these strings equal the keepers' names.
     workflows:
       - "GD 2.011 forever (pinned, self-chaining)"
       - "GD 2.011 continue forever"
       - "GD 2.011 anchor keeper (last resort)"
+      - "Always continue AI-GD 2.011 (pinned chat, no handoff)"
+      - "GD 2.011 pin lock (one conversation, never prompts)"
+      - "GD 2.011 conversation health (pinned chat, end to end)"
+      - "Keep OpenHands conversation working"
+      - "Watchdog guard (event-driven revive)"
     types: [completed]
 
 concurrency:
@@ -160,7 +181,33 @@ jobs:
               print("::warning::sandbox for the pinned conversation is in ERROR")
           PYEOF
 
+      - name: skip when a keeper is already queued
+        id: queued
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          # Idempotent revive: several triggers (cron, workflow_run, push,
+          # issue_comment) can land within the same minute.  Dispatching a
+          # second keeper while one is queued only makes GitHub cancel the
+          # older pending run (one pending run per concurrency group), which
+          # is pure churn.  `force` still overrides.
+          n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gd-2011-forever.yml/runs?per_page=10" \
+                --jq '[.workflow_runs[] | select(.status=="queued" or .status=="in_progress" or .status=="pending")] | length' \
+                2>/dev/null || echo "")
+          if [ -n "${n:-}" ] && [ "${n:-0}" -gt 0 ] 2>/dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "a keeper is already queued/running ($n) - not dispatching another"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "no keeper queued (lookup='${n:-unknown}') - dispatching"
+          fi
+
       - name: dispatch the keeper
+        if: >-
+          steps.queued.outputs.skip != 'true' ||
+          github.event.inputs.force == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
