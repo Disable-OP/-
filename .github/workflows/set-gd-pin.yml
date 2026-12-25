@@ -16,7 +16,7 @@
 #      `*.md` that document it, then commits and pushes to the default branch;
 #   3. writes `AI_GD_CONVERSATION_ID` too, only so the operator variable cannot
 #      drift into a warning from pin-selftest;
-#   4. dispatches the primary keeper (`gd-continue-forever.yml`) so the new pin
+#   4. dispatches the primary keeper (`keep-gd-conversation-always.yml`) so the new pin
 #      takes effect in seconds instead of at the next cron tick.
 #
 # It never prompts the conversation, never creates one, and never creates a
@@ -169,5 +169,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" -f force=false \
+          gh workflow run keep-gd-conversation-always.yml -R "$GITHUB_REPOSITORY" \
             || echo "::warning::dispatch failed; the 5-minute cron picks the new pin up"

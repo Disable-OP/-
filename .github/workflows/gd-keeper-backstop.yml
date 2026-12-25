@@ -1,0 +1,126 @@
+# Second, independent loop under the GD conversation keeper.
+#
+# GitHub is not firing this repository's cron schedules at all right now - the
+# last 30 runs are every one of them `workflow_dispatch` - so every keeper here
+# that is cron-only is dead weight: gd-keeper-heartbeat, gd-pin-guard and
+# keeper-key-alarm last ran on a `push`, hours ago.  The only thing still
+# continuing the conversation is the `chain` job inside
+# keep-gd-conversation-always.yml, which re-dispatches itself.  That is a single
+# loop: one failed dispatch (secondary rate limit, a cancelled run, a renamed
+# workflow) and the conversation stops for good, because the thing that would
+# notice is cron-only and cron is not running.
+#
+# This workflow is the second loop, and it is dispatch-driven too:
+#   * re-enable every workflow (GitHub disables schedules after 60 idle days);
+#   * if keep-gd-conversation-always.yml has not started a run for
+#     STALE_MINUTES, or its last run failed, dispatch it;
+#   * sleep, then re-dispatch itself.
+#
+# It never posts to the conversation itself - keep-gd-conversation-always.yml
+# stays the only writer - so the two loops cannot double-post.
+
+name: GD keeper backstop
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-keeper-backstop.yml"
+
+concurrency:
+  group: gd-keeper-backstop
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  KEEPER: keep-gd-conversation-always.yml
+  STALE_MINUTES: "12"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: re-enable every workflow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state != "active") | .path' 2>/dev/null |
+          sed 's#^\.github/workflows/##' |
+          while read -r wf; do
+            [ -z "$wf" ] && continue
+            if gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+                 >/dev/null 2>&1; then
+              echo "enabled $wf"
+            fi
+          done
+
+      - name: dispatch the keeper when it has gone quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          row=$(gh api \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?per_page=1" \
+                 --jq '.workflow_runs[0] | [.created_at, .status, .conclusion] | @tsv' \
+                 2>/dev/null || true)
+          echo "last $KEEPER run: ${row:-none}"
+          ts=$(printf '%s' "$row" | cut -f1)
+          st=$(printf '%s' "$row" | cut -f2)
+          cc=$(printf '%s' "$row" | cut -f3)
+          need=1
+          if [ -n "$ts" ]; then
+            age=$(( ( $(date -u +%s) - $(date -u -d "$ts" +%s) ) / 60 ))
+            echo "age ${age} min, status ${st}, conclusion ${cc}"
+            if [ "$st" = "in_progress" ] || [ "$st" = "queued" ]; then
+              echo "the keeper is running - nothing to do"
+              need=0
+            elif [ "$age" -lt "$STALE_MINUTES" ] && [ "$cc" != "failure" ]; then
+              need=0
+            fi
+          fi
+          if [ "$need" = "0" ]; then
+            echo "keeper is healthy"
+            exit 0
+          fi
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "dispatched $KEEPER (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 20
+          done
+          echo "::error::could not dispatch $KEEPER"
+
+  chain:
+    needs: [check]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: re-dispatch this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 900
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/gd-keeper-backstop.yml/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "re-dispatched (attempt $i)"
+              exit 0
+            fi
+            echo "attempt $i failed"
+            sleep 30
+          done
+          echo "::warning::could not re-dispatch the backstop; the */20 cron is the backstop for the backstop"
