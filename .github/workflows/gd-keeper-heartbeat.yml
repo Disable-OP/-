@@ -1,0 +1,109 @@
+# Backstop scheduler for the GD keeper.
+#
+# keep-gd-conversation-always.yml is the keeper: it continues the Geometry Dash
+# 2.011 conversation (4253bdcc-e760-4e77-a808-3c8a40c8d7b8) and re-dispatches
+# itself.  It has two ways to die that it cannot repair on its own:
+#
+#   * GitHub disables the workflow - after 60 days of repository inactivity or
+#     by hand.  A disabled workflow cannot dispatch itself and its cron does not
+#     fire, so the chain and the schedule are both gone.
+#   * The chain job cannot dispatch (rate limit, API hiccup) and the */5
+#     schedule is dropped.  GitHub has dropped schedules for this repository
+#     before: keep-working.yml once kept workflow_dispatch and lost its cron
+#     entirely.
+#
+# This workflow is the independent scheduler.  Every ten minutes it re-enables
+# the keeper, reads the newest keeper run, and dispatches a fresh one when that
+# run is missing, older than STALE_MINUTES, or ended in failure.  It never
+# dispatches while a keeper run is queued or in progress, so it cannot pile
+# runs up behind the keeper's own chain.
+#
+# It is deliberately cheap: no checkout, no Python, one `gh api` list call.
+
+name: GD keeper heartbeat
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-keeper-heartbeat.yml"
+
+concurrency:
+  group: gd-keeper-heartbeat
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+env:
+  KEEPER: keep-gd-conversation-always.yml
+  STALE_MINUTES: "12"
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: re-enable the keeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api -X PUT \
+               "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/enable" >/dev/null 2>&1; then
+            echo "keeper enabled"
+          else
+            echo "::warning::could not enable $KEEPER"
+          fi
+
+      - name: dispatch the keeper when it is stale
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          last=$(gh api \
+                   "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?per_page=1" \
+                   --jq '.workflow_runs[0] | [.created_at, .status, .conclusion] | @tsv' \
+                 2>/dev/null || true)
+          dispatch=0
+          if [ -z "$last" ]; then
+            echo "no keeper run found - dispatching"
+            dispatch=1
+          else
+            created=$(printf '%s' "$last" | cut -f1)
+            status=$(printf '%s' "$last" | cut -f2)
+            conclusion=$(printf '%s' "$last" | cut -f3)
+            age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
+            echo "last keeper run: $created (${age}s ago) status=$status conclusion=$conclusion"
+            case "$status" in
+              in_progress|queued|waiting|pending|requested)
+                echo "keeper is already running - nothing to do" ;;
+              *)
+                if [ "$age" -gt $(( STALE_MINUTES * 60 )) ]; then
+                  echo "keeper is stale - dispatching"
+                  dispatch=1
+                fi
+                case "$conclusion" in
+                  failure|cancelled|timed_out|startup_failure)
+                    echo "keeper run $conclusion - dispatching"
+                    dispatch=1 ;;
+                esac ;;
+            esac
+          fi
+          if [ "$dispatch" != "1" ]; then
+            exit 0
+          fi
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "keeper dispatched (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 20
+          done
+          echo "::error::could not dispatch the keeper"
+          exit 1

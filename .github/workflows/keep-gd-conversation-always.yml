@@ -140,7 +140,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sleep 10
+          # Pace the loop.  The keep job takes about 35 s, so a 110 s sleep
+          # gives one check every ~2.5 minutes: fast enough for the 120 s idle
+          # threshold, and about 600 runs a day instead of the 2100 the old
+          # 10 s sleep produced, which keeps the dispatch API well clear of the
+          # secondary rate limit.
+          sleep 110
           for i in 1 2 3; do
             if gh api -X POST \
                  "repos/$GITHUB_REPOSITORY/actions/workflows/keep-gd-conversation-always.yml/dispatches" \

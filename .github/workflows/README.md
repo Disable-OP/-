@@ -1,21 +1,19 @@
 # Watchdogs
 
 One conversation is continued here: the Geometry Dash 2.011 reconstruction chat
-for `Disable-OP/AI-GD-2.011-Reconstruction`.
+`4253bdcc-e760-4e77-a808-3c8a40c8d7b8` for
+`Disable-OP/AI-GD-2.011-Reconstruction`.  (The Client 10082 chat and the GuestOS
+chat have their own `keep-working*.yml` keepers.)
 
-## One keeper, no pin
+## The keeper
 
-`keep-gd-conversation-always.yml` + `keeper_always.py` are the whole keeper.
-They do **not** pin a conversation id. Every run asks the OpenHands API for the
-conversations of the repository and continues the newest usable one:
-
-* a conversation whose sandbox is `MISSING` is never chosen (that sandbox
-  cannot be resumed, so a dead pin cannot keep every run red);
-* a conversation with `execution_status=running` wins outright, because that is
-  the chat an agent is working in right now;
-* otherwise the newest `updated_at` wins, so a chat started by hand - a fresh
-  session after the sandbox was reaped, a second tab - is picked up on the next
-  run without editing anything.
+`keep-gd-conversation-always.yml` + `keeper_always.py`.  Every run continues
+`PINNED_CONVERSATION_ID`; the pin is only abandoned when it is unusable (its
+sandbox is `MISSING`, the chat was deleted), and then the newest conversation
+for `TARGET_REPO` whose sandbox is not `MISSING` is taken instead - so a
+hand-started replacement chat is picked up on the next run without an edit.  A
+conversation with `execution_status=running` always wins, because that is the
+chat an agent is working in right now.
 
 One run does five things: resolve, resume a `PAUSED` sandbox, touch the
 workspace (`file/create_directory`, idempotent, so the 20-minute idle reaper
@@ -24,13 +22,29 @@ has been quiet for `MIN_IDLE` seconds, then poll until `execution_status` is
 `running`.
 
 The `chain` job re-dispatches the workflow with `always() && !cancelled()`, so a
-failed run still hands over to a fresh one, and the 5-minute cron is the
-backstop when the chain itself cannot dispatch. The first step re-enables any
-workflow GitHub disabled after 60 idle days; the last step commits a run record
-under `.keeper/`, which also keeps the repository active.
+failed run still hands over to a fresh one.  It sleeps 110 s first: one check
+every ~2.5 minutes is enough for the 120 s idle threshold and keeps the run
+count near 600/day instead of the 2100 the old 10 s sleep produced.  The first
+step re-enables any workflow GitHub disabled after 60 idle days; the last step
+commits a run record under `.keeper/`, which also keeps the repository active.
 
-Required: repository secret or variable `OPENHANDS_API_KEY`. When it is missing
-`keeper-key-alarm.yml` files an issue with the one command that fixes it.
+## The heartbeat
+
+`gd-keeper-heartbeat.yml` is the independent scheduler, because a keeper cannot
+revive itself: a workflow GitHub disabled has no cron and cannot dispatch, and
+this repository has lost a cron schedule before while keeping
+`workflow_dispatch`.  Every ten minutes it re-enables the keeper, reads the
+newest keeper run, and dispatches a fresh one when that run is missing, older
+than `STALE_MINUTES` (12), or ended in `failure`/`cancelled`/`timed_out`.  It
+never dispatches while a keeper run is queued or in progress.
+
+Two independent schedulers (`*/5` on the keeper, `*/10` on the heartbeat) and
+two independent dispatch paths (the chain, the heartbeat) mean a single dropped
+schedule or a single failed dispatch no longer stops the conversation.
+
+Required: repository secret or variable `OPENHANDS_API_KEY`.  When it is missing
+or rejected, `keeper-key-alarm.yml` files an issue with the one command that
+fixes it, and the keeper exits non-zero instead of idling green.
 
 ## 2026-12-25: the pile of keepers is gone
 
