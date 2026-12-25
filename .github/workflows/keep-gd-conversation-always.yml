@@ -57,7 +57,9 @@ env:
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   # The conversation this keeper owns.  Unusable pin -> newest usable for the
   # repo, so the chain survives a reaped sandbox without an edit.
-  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  # Read through the variable so gd-pin-guard.yml can repair a drifted pin
+  # without editing this file; the literal is the compiled-in default.
+  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
   MIN_IDLE: "120"
   TOUCH_AFTER: "240"
 

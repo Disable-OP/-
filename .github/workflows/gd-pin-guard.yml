@@ -1,0 +1,115 @@
+# Keep the GD 2.011 keeper pinned to ONE conversation, forever.
+#
+# keep-gd-conversation-always.yml reads its pin from the repository variable
+# AI_GD_CONVERSATION_ID, falling back to the literal in its env block.  The
+# variable is the only thing that can silently move the family to a different
+# chat (a hand edit, a stale value left by set-gd-pin.yml, or a variable set
+# for a different project), and until now nothing checked it.
+#
+# Every fifteen minutes this workflow
+#   1. rewrites AI_GD_CONVERSATION_ID to EXPECTED when it differs or is unset,
+#   2. re-enables the keeper (GitHub disables schedules after 60 idle days),
+#   3. dispatches the keeper when its newest run is missing, stale or failed.
+#
+# It never touches a run that is already queued or in progress, so it cannot
+# pile runs up behind the keeper's own chain.  It is independent of
+# gd-keeper-heartbeat.yml on purpose: that one only keeps the keeper alive,
+# this one keeps it pointed at the right conversation.
+
+name: GD pin guard
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-pin-guard.yml"
+
+concurrency:
+  group: gd-pin-guard
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  variables: write
+
+env:
+  EXPECTED: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  KEEPER: keep-gd-conversation-always.yml
+  STALE_MINUTES: "12"
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: pin the conversation (idempotent)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          cur=$(gh variable get AI_GD_CONVERSATION_ID -R "$GITHUB_REPOSITORY" 2>/dev/null || true)
+          if [ "$cur" = "$EXPECTED" ]; then
+            echo "pin already $EXPECTED"
+            exit 0
+          fi
+          gh variable set AI_GD_CONVERSATION_ID --body "$EXPECTED" -R "$GITHUB_REPOSITORY"
+          echo "pin ${cur:-<unset>} -> $EXPECTED"
+
+      - name: re-enable the keeper
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/enable" \
+            >/dev/null 2>&1 && echo "keeper enabled" \
+            || echo "::warning::could not enable $KEEPER"
+
+      - name: dispatch the keeper when it is stale
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          last=$(gh api \
+                   "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?per_page=1" \
+                   --jq '.workflow_runs[0] | [.created_at, .status, .conclusion] | @tsv' \
+                 2>/dev/null || true)
+          dispatch=0
+          if [ -z "$last" ]; then
+            echo "no keeper run found - dispatching"
+            dispatch=1
+          else
+            created=$(printf '%s' "$last" | cut -f1)
+            status=$(printf '%s' "$last" | cut -f2)
+            conclusion=$(printf '%s' "$last" | cut -f3)
+            age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
+            echo "last keeper run: $created (${age}s ago) status=$status conclusion=$conclusion"
+            case "$status" in
+              in_progress|queued|waiting|pending|requested)
+                echo "keeper is already running - nothing to do" ;;
+              *)
+                if [ "$age" -gt $(( STALE_MINUTES * 60 )) ]; then
+                  echo "keeper is stale - dispatching"
+                  dispatch=1
+                fi
+                case "$conclusion" in
+                  failure|cancelled|timed_out|startup_failure)
+                    echo "keeper run $conclusion - dispatching"
+                    dispatch=1 ;;
+                esac ;;
+            esac
+          fi
+          [ "$dispatch" = "1" ] || exit 0
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "keeper dispatched (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 20
+          done
+          echo "::error::could not dispatch the keeper"
+          exit 1
