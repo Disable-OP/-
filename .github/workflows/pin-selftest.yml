@@ -122,6 +122,7 @@ jobs:
           # a file that is not there reports a phantom "renamed" failure.
           AI_GD_WORKFLOWS = [
               "always-continue-ai-gd.yml",
+              "gd-keep-working.yml",
               "gd-2011-anchor.yml",
               "gd-2011-forever.yml",
               "gd-continue-forever.yml",

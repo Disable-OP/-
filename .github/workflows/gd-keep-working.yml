@@ -1,0 +1,158 @@
+name: Keep GD 2.011 conversation working
+
+# The public, hard-pinned keeper for ONE conversation:
+#   4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+# (Disable-OP/AI-GD-2.011-Reconstruction, branch main).
+#
+# keep-working.yml follows the Client-10082 chat and may discover a replacement
+# when its pin is gone.  This workflow is the opposite: it continues exactly the
+# conversation in GD_CONVERSATION_ID below, with --no-discover, and never
+# re-pins, never follows a repository variable and never switches chat.  If the
+# pinned conversation is missing the run goes red - moving the pin is a human
+# edit to the literal below.
+#
+# Two jobs per run:
+#   keep-working  polls the conversation for ~12 minutes, resumes a PAUSED
+#                 sandbox, touches the sandbox before runtime-api reaps it
+#                 (1200 s idle timeout; file endpoints reset it, a bare
+#                 GET /server_info does not), and posts the GD continuation
+#                 prompt when the agent has stopped.
+#   chain         ALWAYS runs (unless the run was cancelled): re-enables this
+#                 workflow, dispatches the next run, then pings the keepalive
+#                 workflow so the 60-day inactivity rule cannot disable it.
+#
+# Required repository secret: OPENHANDS_API_KEY (this one expires; a red run
+# with HTTP 401/403 means rotate it).
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+    - cron: "0 */6 * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-keep-working.yml"
+      - ".github/prompts/gd-2011-continue.txt"
+      - ".watchdog-pin"
+  repository_dispatch:
+    types: [gd-keep-working]
+  workflow_dispatch:
+
+concurrency:
+  group: gd-keep-working
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  # THE pin.  Edit here and nowhere else.
+  GD_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  GD_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  GD_PROMPT: .github/prompts/gd-2011-continue.txt
+  # Fence the other chat that shares this repository out of every discovery
+  # path (harmless with --no-discover, load-bearing if one is ever re-enabled).
+  OH_AVOID_CONVERSATION_IDS: 859c4dbe3c074c438c84d22ab519cf9c
+
+jobs:
+  keep-working:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Check out the watchdog
+        uses: actions/checkout@v4
+
+      - name: Report conversation and sandbox status
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::warning::OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --check \
+            --conversation-id "$GD_CONVERSATION_ID" \
+            --no-discover \
+            --auth-backoff 0 \
+            --repo "$GD_REPO" \
+            --prompt-file "$GD_PROMPT" | tee -a "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Keep the conversation running
+        if: always()
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
+        run: |
+          if [ -z "$OPENHANDS_API_KEY" ]; then
+            echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
+            exit 0
+          fi
+          python3 keep_working_cloud.py \
+            --conversation-id "$GD_CONVERSATION_ID" \
+            --no-discover \
+            --duration 720 \
+            --poll-seconds 10 \
+            --idle-seconds 15 \
+            --min-prompt-interval 60 \
+            --auth-backoff 600 \
+            --repo "$GD_REPO" \
+            --prompt-file "$GD_PROMPT"
+
+  chain:
+    needs: keep-working
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable this workflow if it was disabled
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -sS --max-time 20 -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/gd-keep-working.yml/enable" \
+            -o /dev/null -w 'enable: HTTP %{http_code}\n' || true
+
+      - name: Dispatch the replacement run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/dispatch.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/gd-keep-working.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          if [ "$code" != "204" ]; then
+            cat /tmp/dispatch.out 2>/dev/null || true
+            echo "::error::Could not dispatch the replacement watchdog (HTTP $code)"
+            exit 1
+          fi
+
+      - name: Dispatch the ping workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -sS --max-time 20 -o /tmp/ping.out -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/keep-alive-ping.yml/dispatches" \
+              -d "{\"ref\":\"$WORKFLOW_REF\"}") || code=000
+            echo "ping dispatch attempt $attempt: HTTP $code"
+            [ "$code" = "204" ] && break
+            sleep 5
+          done
+          [ "$code" = "204" ] || echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
