@@ -1,13 +1,14 @@
 # Keep the Geometry Dash 2.011 reconstruction conversation alive.
 #
-# This is the ONE keeper.  It does not pin a conversation id: every run it asks
-# the OpenHands API for the conversations of TARGET_REPO and continues the
-# newest usable one (a conversation whose sandbox is MISSING is never chosen,
-# and one with execution_status=running wins outright).  Start a new chat for
-# the repository and the next run picks it up; nothing has to be edited by hand.
+# This is the ONE keeper.  It continues PINNED_CONVERSATION_ID on every run and
+# only falls back to the newest usable conversation for TARGET_REPO when the
+# pin is gone (MISSING sandbox, deleted chat) - so a replacement chat started
+# by hand is picked up automatically, and a live pin is never abandoned for a
+# newer one.  Set the pin with the `conversation_id` input of a manual run, or
+# edit the env block below.
 #
 # One run (keeper_always.py):
-#   1. resolve the conversation   - newest, or the one running right now;
+#   1. resolve the conversation   - the pin, else newest, else the one running;
 #   2. resume the sandbox         - the runtime pauses it after ~20 idle min and
 #                                   a paused sandbox cannot accept a message;
 #   3. touch the workspace        - idempotent file/create_directory, so the
@@ -33,6 +34,10 @@ on:
         description: Resolve and touch only, never post a message
         required: false
         default: "false"
+      conversation_id:
+        description: Continue this conversation instead of PINNED_CONVERSATION_ID
+        required: false
+        default: ""
   push:
     branches: [main]
     paths:
@@ -50,6 +55,9 @@ permissions:
 env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  # The conversation this keeper owns.  Unusable pin -> newest usable for the
+  # repo, so the chain survives a reaped sandbox without an edit.
+  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   MIN_IDLE: "120"
   TOUCH_AFTER: "240"
 
@@ -80,6 +88,7 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          PIN: ${{ github.event.inputs.conversation_id || env.PINNED_CONVERSATION_ID }}
         run: |
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
             echo "::error::OPENHANDS_API_KEY is not set (secret or variable); the conversation cannot be continued"
@@ -90,6 +99,7 @@ jobs:
           python3 keeper/keeper_always.py \
             --repo "$TARGET_REPO" \
             --workspace "$WORKSPACE_PATH" \
+            --pin "$PIN" \
             --min-idle "$MIN_IDLE" \
             --touch-after "$TOUCH_AFTER" \
             $extra | tee /tmp/keeper.log

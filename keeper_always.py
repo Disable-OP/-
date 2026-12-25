@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """keeper_always.py - keep one OpenHands conversation alive, forever.
 
-The keeper has exactly one job: make sure the newest conversation for a
-repository is never left idle.  It is deliberately stateless about *which*
-conversation it continues - it re-resolves the conversation on every run, so a
-chat started by hand (a fresh session after the sandbox was reaped, a second
-tab) is picked up automatically, and a conversation whose sandbox is MISSING is
-never chosen again.
+The keeper has exactly one job: make sure the conversation for a repository is
+never left idle.  With --pin it continues that conversation on every run and
+only falls back to the newest usable one when the pin is gone (a MISSING
+sandbox, a deleted chat), so a hand-started replacement session still gets
+picked up.  Without --pin it is fully stateless and always takes the newest.
 
 One run does, in order:
 
-  1. list every conversation for --repo and keep the newest one whose sandbox
+  1. resolve the conversation: the --pin target when it still has a sandbox,
+     otherwise every conversation for --repo and the newest one whose sandbox
      is not MISSING; a conversation with execution_status=running wins over a
      newer idle one, because that is the chat an agent is working in right now;
   2. resume the sandbox when it is PAUSED (the runtime pauses after ~20 minutes
@@ -28,7 +28,8 @@ difference between "fine" and "broken".
 Usage:
   OPENHANDS_API_KEY=... python3 keeper_always.py \
       --repo Disable-OP/AI-GD-2.011-Reconstruction \
-      --workspace /workspace/project/AI-GD-2.011-Reconstruction [--dry-run]
+      --workspace /workspace/project/AI-GD-2.011-Reconstruction \
+      [--pin 4253bdcc-e760-4e77-a808-3c8a40c8d7b8] [--dry-run]
 """
 import argparse
 import json
@@ -145,6 +146,16 @@ def fetch(key, cid):
     return body if isinstance(body, dict) and body.get("id") else None
 
 
+def pinned(key, cid):
+    """The conversation named by --pin, when it is still worth continuing."""
+    conv = fetch(key, norm(cid))
+    if not conv:
+        return None, "the pinned conversation is not visible to this key"
+    if str(conv.get("sandbox_status") or "").upper() == "MISSING":
+        return None, "the pinned conversation has a MISSING sandbox"
+    return conv, "pinned"
+
+
 def choose(key, repo):
     """The conversation to keep alive, with the reason for choosing it."""
     cands = all_conversations(key, repo)
@@ -178,6 +189,9 @@ def main():
     ap.add_argument("--touch-after", type=int, default=240,
                     help="seconds of quiet before the sandbox is touched")
     ap.add_argument("--verify-seconds", type=int, default=60)
+    ap.add_argument("--pin", default=os.environ.get("PINNED_CONVERSATION_ID", ""),
+                    help="conversation to continue; falls back to the newest "
+                         "usable one for --repo when it is gone")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -186,7 +200,15 @@ def main():
         log("OPENHANDS_API_KEY is not set")
         return 2
 
-    conv, why = choose(key, args.repo)
+    conv, why = (None, "no pin")
+    if args.pin:
+        conv, why = pinned(key, args.pin)
+        if conv is None:
+            log(f"pin {args.pin} unusable ({why}) - falling back to the newest conversation")
+        else:
+            log(f"pin {args.pin} is live")
+    if conv is None:
+        conv, why = choose(key, args.repo)
     if conv is None:
         log(f"nothing to continue: {why}")
         return 0
