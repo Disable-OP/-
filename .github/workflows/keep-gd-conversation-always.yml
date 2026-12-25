@@ -109,7 +109,11 @@ jobs:
           } > .keeper/last-run.txt
           last=$(git log -1 --format=%ct)
           now=$(date +%s)
-          if [ $(( (now - last) / 86400 )) -ge 20 ] || ! git diff --quiet -- .keeper; then
+          days=$(( (now - last) / 86400 ))
+          posted=false
+          grep -q "continuation started" /tmp/keeper.log 2>/dev/null && posted=true
+          echo "last commit ${days}d ago, posted=$posted"
+          if [ "$days" -ge 20 ] || [ "$posted" = "true" ]; then
             git add .keeper/last-run.txt
             git commit -m "keeper: run $GITHUB_RUN_ID" >/dev/null
             git pull --rebase --autostash origin main >/dev/null 2>&1 || true
