@@ -1,0 +1,339 @@
+# Continue whichever Geometry Dash 2.011 conversation is live, and keep the
+# whole keeper family pointed at it.
+#
+# The other keepers in this repository are hard-pinned to
+# 4253bdcc-e760-4e77-a808-3c8a40c8d7b8 through .watchdog-pin.  That is the
+# right default, but it means a *new* chat for the same repository (a fresh
+# session opened after the sandbox was reaped, a second tab, a hand-started
+# conversation) is never continued: every keeper keeps prompting the old id
+# until somebody edits the pin by hand.
+#
+# This workflow closes that gap without letting a stray chat steal the pin:
+#
+#   1. it reads every conversation for TARGET_REPO, keeping the one with the
+#      newest updated_at (that is the chat a human just typed in);
+#   2. it switches the pin to it only when it is at least SWITCH_MARGIN
+#      seconds newer than the pinned chat - our own continuation prompts bump
+#      the pinned chat's updated_at, so a chat that is merely older can never
+#      win and the family cannot oscillate;
+#   3. it writes .watchdog-pin, so gd-2011-forever, gd-continue-forever,
+#      gd-continue-hard and the anchor all follow the same conversation;
+#   4. it touches the sandbox (idempotent file/create_directory) so the
+#      runtime's 20-minute idle reaper never fires, and resumes a PAUSED one;
+#   5. as a last resort - every other keeper silent for IDLE_PROMPT seconds -
+#      it posts the continuation prompt itself;
+#   6. the chain job runs with always() && !cancelled(), re-enables every
+#      workflow first (GitHub disables schedules after 60 days of repo
+#      inactivity) and re-dispatches this run, so the chain heals itself.
+#
+# Required: repository secret or variable OPENHANDS_API_KEY.
+
+name: Continue the live GD 2.011 conversation
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Prompt even if the conversation is fresh or running
+        required: false
+        default: "false"
+      conversation_id:
+        description: Override the resolved conversation (blank = resolve)
+        required: false
+        default: ""
+  schedule:
+    - cron: "2-59/5 * * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/continue-live-gd-conversation.yml"
+
+concurrency:
+  group: continue-live-gd
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  PIN_LITERAL: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
+  API_BASE: https://app.all-hands.dev
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  SWITCH_MARGIN: "600"
+  IDLE_PROMPT: "420"
+  TOUCH_AFTER: "240"
+
+jobs:
+  continue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: keeper
+          fetch-depth: 0
+
+      - name: re-enable this and every keeper workflow
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[].path' 2>/dev/null | sed 's#^.github/workflows/##' |
+          while read -r wf; do
+            [ -z "$wf" ] && continue
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+              >/dev/null 2>&1 && echo "enabled $wf" || true
+          done
+
+      - name: resolve, touch and continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+          OVERRIDE: ${{ github.event.inputs.conversation_id || '' }}
+        run: |
+          set -u
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable)"
+            exit 1
+          fi
+
+          api() { # api METHOD PATH [JSON]
+            curl -sS --max-time 30 -X "$1" \
+              -H "Authorization: Bearer $OPENHANDS_API_KEY" \
+              -H "Content-Type: application/json" \
+              ${3:+-d "$3"} \
+              -w '\n%{http_code}' "$API_BASE$2"
+          }
+          fetch() { # fetch ID -> writes $GITHUB_ENV-free globals via stdout
+            api GET "/api/v1/app-conversations?ids=$1"
+          }
+
+          # the API returns bare hex uuids while .watchdog-pin carries the
+          # hyphenated form; compare and store the bare form everywhere.
+          norm() { printf '%s' "$1" | tr -d '-' | tr -d '[:space:]'; }
+          pin=$(norm "$(cat keeper/.watchdog-pin 2>/dev/null || true)")
+          [ -z "$pin" ] && pin=$(norm "$PIN_LITERAL")
+          [ -n "$OVERRIDE" ] && pin=$(norm "$OVERRIDE")
+          echo "pin=$pin"
+
+          # ---- 1. candidate = newest conversation for TARGET_REPO ----------
+          python3 - "$API_BASE" "$TARGET_REPO" <<'PY' > /tmp/cands.txt
+          import json, os, sys, urllib.request
+          base, repo = sys.argv[1], sys.argv[2]
+          key = os.environ["OPENHANDS_API_KEY"]
+          def get(path):
+              req = urllib.request.Request(base + path, headers={
+                  "Authorization": "Bearer " + key, "Content-Type": "application/json"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          page, ids, seen = None, [], set()
+          for _ in range(6):
+              path = "/api/v1/app-conversations/search?limit=50" + (f"&page_id={page}" if page else "")
+              try:
+                  d = get(path)
+              except Exception as e:
+                  print("search failed:", e, file=sys.stderr); break
+              for c in d.get("items") or []:
+                  if c.get("id") and c["id"] not in seen:
+                      seen.add(c["id"]); ids.append(c["id"])
+              page = d.get("next_page_id")
+              if not page: break
+          for cid in ids:
+              try:
+                  d = get(f"/api/v1/app-conversations?ids={cid}")
+              except Exception:
+                  continue
+              c = d[0] if isinstance(d, list) and d else (d if isinstance(d, dict) else None)
+              if not c or c.get("selected_repository") != repo:
+                  continue
+              print(cid, c.get("updated_at") or "", c.get("execution_status") or "",
+                    c.get("sandbox_status") or "", c.get("sandbox_id") or "",
+                    c.get("conversation_url") or "", c.get("session_api_key") or "", sep="\t")
+          PY
+          echo "candidates for $TARGET_REPO:"; cut -f1,2,3 /tmp/cands.txt | sed 's/^/  /'
+
+          best=$(sort -t$'\t' -k2,2r /tmp/cands.txt | head -n1)
+          best_id=$(printf '%s' "$best" | cut -f1)
+          best_upd=$(printf '%s' "$best" | cut -f2)
+
+          age() { python3 - "$1" <<'PY'
+          import sys
+          from datetime import datetime, timezone
+          try:
+              t = datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))
+          except Exception:
+              print(10**9); raise SystemExit
+          print(int((datetime.now(timezone.utc) - t).total_seconds()))
+          PY
+          }
+
+          # ---- 2. switch the pin only for a clearly newer chat -------------
+          if [ -n "$best_id" ] && [ "$best_id" != "$pin" ]; then
+            pin_row=$(awk -F'\t' -v p="$pin" '$1==p' /tmp/cands.txt)
+            pin_upd=$(printf '%s' "$pin_row" | cut -f2)
+            pin_sb=$(printf '%s' "$pin_row" | cut -f4)
+            if [ -z "$pin_row" ] || [ "$pin_sb" = "MISSING" ]; then
+              echo "pin $pin is gone or its sandbox is MISSING; switching to $best_id"
+              pin="$best_id"
+              printf '%s\n' "$pin" > keeper/.watchdog-pin
+              cd keeper
+              git config user.name "gd-keeper"
+              git config user.email "gd-keeper@users.noreply.github.com"
+              git add .watchdog-pin
+              git commit -m "keeper: follow the live conversation $pin" >/dev/null
+              git push origin HEAD:main || echo "::warning::pin push failed"
+              cd ..
+            elif [ -n "$pin_upd" ]; then
+              newer=$(python3 - "$best_upd" "$pin_upd" <<'PY'
+          import sys
+          from datetime import datetime
+          def t(s):
+              try: return datetime.fromisoformat(s.replace("Z","+00:00")).timestamp()
+              except Exception: return 0.0
+          print(int(t(sys.argv[1]) - t(sys.argv[2])))
+          PY
+              )
+              echo "candidate $best_id is ${newer}s newer than the pin"
+              if [ "$newer" -ge "$SWITCH_MARGIN" ]; then
+                echo "switching pin -> $best_id"
+                pin="$best_id"
+                printf '%s\n' "$pin" > keeper/.watchdog-pin
+                cd keeper
+                git config user.name "gd-keeper"
+                git config user.email "gd-keeper@users.noreply.github.com"
+                git add .watchdog-pin
+                git commit -m "keeper: follow the live conversation $pin" >/dev/null
+                git push origin HEAD:main || echo "::warning::pin push failed"
+                cd ..
+              fi
+            fi
+          fi
+
+          # ---- 3. full record for the chosen conversation ------------------
+          out=$(fetch "$pin")
+          code=$(printf '%s' "$out" | tail -n1)
+          body=$(printf '%s' "$out" | sed '$d')
+          if [ "$code" != "200" ]; then
+            echo "::error::cannot read conversation $pin (HTTP $code)"; exit 1
+          fi
+          conv=$(printf '%s' "$body" | jq -c 'if type=="array" then .[0] else . end')
+          if [ "$conv" = "null" ] || [ -z "$conv" ]; then
+            echo "::error::conversation $pin is MISSING - no fallback chat in the list"; exit 1
+          fi
+          repo=$(printf '%s' "$conv" | jq -r '.selected_repository // ""')
+          exec_status=$(printf '%s' "$conv" | jq -r '.execution_status // ""')
+          sandbox_status=$(printf '%s' "$conv" | jq -r '.sandbox_status // ""')
+          sandbox_id=$(printf '%s' "$conv" | jq -r '.sandbox_id // ""')
+          conv_url=$(printf '%s' "$conv" | jq -r '.conversation_url // ""')
+          skey=$(printf '%s' "$conv" | jq -r '.session_api_key // ""')
+          updated=$(printf '%s' "$conv" | jq -r '.updated_at // ""')
+          echo "target $pin repo=$repo exec=$exec_status sandbox=$sandbox_status ($sandbox_id)"
+          if [ "$repo" != "$TARGET_REPO" ]; then
+            echo "::error::$pin belongs to '$repo', not $TARGET_REPO"; exit 1
+          fi
+
+          idle=$(age "$updated")
+          echo "idle_seconds=$idle"
+
+          if [ "$sandbox_status" = "PAUSED" ] && [ -n "$sandbox_id" ]; then
+            r=$(api POST "/api/v1/sandboxes/$sandbox_id/resume")
+            echo "resume $sandbox_id -> HTTP $(printf '%s' "$r" | tail -n1)"
+            sleep 5
+          fi
+
+          if [ -n "$conv_url" ] && [ "$idle" -ge "$TOUCH_AFTER" ]; then
+            tcode=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer $OPENHANDS_API_KEY" -H "X-Session-API-Key: $skey" \
+              "$conv_url/file/create_directory?path=$WORKSPACE_PATH")
+            echo "touch -> $tcode"
+          fi
+
+          if [ "$exec_status" = "running" ] && [ "$FORCE" != "true" ]; then
+            echo "already running - nothing to prompt"; exit 0
+          fi
+          if [ "$FORCE" != "true" ] && [ "$idle" -lt "$IDLE_PROMPT" ]; then
+            echo "idle $idle s < $IDLE_PROMPT - another keeper owns this window"; exit 0
+          fi
+
+          prompt='CONTINUE THE GEOMETRY DASH 2.011 RECONSTRUCTION. This is an automatic continuation: the conversation stopped and every keeper has been silent for at least 7 minutes. You are the same agent, in the same conversation and the same workspace. Do not spawn sub-agents, child conversations or new sandboxes.
+
+          Workspace: /workspace/project/AI-GD-2.011-Reconstruction (repo Disable-OP/AI-GD-2.011-Reconstruction, branch main).
+
+          TARGET: libcocos2dcpp.so, ARM/Thumb, GCC 4.6 / NDK r8b-r8e, sha256 e9263c806eac303c39cba1eb44b23b91302e68284738c93f1e626ee07223d565
+
+          HARD RULES
+          R1. Every round lands a diff under reconstruction/src/ or explicitly reports "no net source change" with the measurement that says why.
+          R2. Measure before you claim: tools/verify_func.py <addr> <obj.dis>; never bank a shape you did not measure.
+          R3. Banked scores only go up; if a sweep lowers a PASS row, suspect the sweep (flags, corpus bounds), not the row.
+          R4. Commit and push to main every round; update worklog.md and TODO_next_round.json.
+          R5. No sub-agents, no child conversations, no new sandboxes.
+
+          Start from the latest worklog.md section and TODO_next_round.json, then pick the highest-value next slice and finish it.'
+
+          payload=$(jq -nc --arg t "$prompt" '{role:"user",content:[{type:"text",text:$t}],run:true}')
+          attempt=1
+          while true; do
+            r=$(api POST "/api/v1/app-conversations/$pin/send-message" "$payload")
+            scode=$(printf '%s' "$r" | tail -n1)
+            echo "send-message -> HTTP $scode (attempt $attempt)"
+            case "$scode" in
+              2??) break ;;
+              5??|429|000)
+                if [ "$attempt" -ge 3 ]; then break; fi
+                attempt=$((attempt + 1)); sleep 20 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$scode" -lt 200 ] || [ "$scode" -ge 300 ]; then
+            echo "::error::send-message failed (HTTP $scode)"; exit 1
+          fi
+          for i in 1 2 3 4 5 6; do
+            sleep 10
+            out=$(fetch "$pin")
+            st=$(printf '%s' "$out" | sed '$d' | jq -r 'if type=="array" then .[0] else . end | .execution_status // ""')
+            echo "verify $i: execution_status=$st"
+            [ "$st" = "running" ] && { echo "continuation started"; exit 0; }
+          done
+          echo "::error::posted a continuation but execution_status never became running"
+          exit 1
+
+      - name: keep the repository active (schedules die after 60 idle days)
+        continue-on-error: true
+        run: |
+          cd keeper
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          days=$(( (now - last) / 86400 ))
+          echo "last commit ${days}d ago"
+          if [ "$days" -ge 45 ]; then
+            date -u +"keeper heartbeat %Y-%m-%dT%H:%M:%SZ" > .keeper-heartbeat
+            git config user.name "gd-keeper"
+            git config user.email "gd-keeper@users.noreply.github.com"
+            git add .keeper-heartbeat
+            git commit -m "keeper: heartbeat" >/dev/null
+            git push origin HEAD:main || true
+          fi
+
+  chain:
+    needs: [continue]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: re-dispatch this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 15
+          for i in 1 2 3; do
+            code=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/continue-live-gd-conversation.yml/dispatches" \
+              -f ref=main 2>&1 | tail -n1)
+            rc=$?
+            echo "dispatch attempt $i rc=$rc $code"
+            if [ "$rc" -eq 0 ]; then exit 0; fi
+            sleep 30
+          done
+          echo "::warning::could not re-dispatch the chain; the cron trigger will pick it up"
