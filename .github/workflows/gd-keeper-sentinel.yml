@@ -1,0 +1,101 @@
+# Third, independent loop under the GD conversation keepers.
+#
+# Written by an AI agent (OpenHands) on behalf of the repository owner.
+#
+# The other two loops (keep-gd-conversation-always.yml and
+# gd-keeper-backstop.yml) are both dispatch-driven, because this repository's
+# cron schedules do not fire.  Each one re-dispatches itself, and the backstop
+# revives the keeper - but nothing revives the backstop, so the failure that
+# ends the conversation is "the keeper's chain breaks while the backstop is
+# already dead".
+#
+# This sentinel closes that hole with the smallest possible loop:
+#   * every run, look at the newest run of BOTH other loops;
+#   * dispatch whichever one is missing, older than STALE_MINUTES, or failed;
+#   * sleep, then re-dispatch itself.
+#
+# It never posts to the conversation, never resumes a sandbox and never
+# creates anything - keep-gd-conversation-always.yml stays the only writer, so
+# the loops cannot double-post.  It is also the only loop that is safe to kick
+# by hand: pushing a change to this file starts it.
+
+name: GD keeper sentinel
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/gd-keeper-sentinel.yml"
+
+concurrency:
+  group: gd-keeper-sentinel
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  STALE_MINUTES: "20"
+  KEEPER: keep-gd-conversation-always.yml
+  BACKSTOP: gd-keeper-backstop.yml
+
+jobs:
+  sentinel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: dispatch whichever loop has gone quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date +%s)
+          for wf in "$KEEPER" "$BACKSTOP"; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?per_page=1" \
+                     --jq '.workflow_runs[0] | "\(.created_at) \(.status) \(.conclusion)"' 2>/dev/null)
+            if [ -z "$info" ]; then
+              echo "$wf: no runs visible - dispatching"
+              stale=1
+            else
+              created=$(echo "$info" | cut -d' ' -f1)
+              status=$(echo "$info" | cut -d' ' -f2)
+              concl=$(echo "$info" | cut -d' ' -f3)
+              age=$(( (now - $(date -d "$created" +%s)) / 60 ))
+              echo "$wf: age=${age}m status=$status conclusion=$concl"
+              stale=0
+              if [ "$age" -ge "$STALE_MINUTES" ] && [ "$status" != "in_progress" ]; then stale=1; fi
+              if [ "$concl" = "failure" ] || [ "$concl" = "cancelled" ] || [ "$concl" = "timed_out" ]; then stale=1; fi
+            fi
+            if [ "$stale" = "1" ]; then
+              for i in 1 2 3; do
+                if gh api -X POST \
+                     "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/dispatches" \
+                     -f ref=main >/dev/null 2>&1; then
+                  echo "dispatched $wf (attempt $i)"
+                  break
+                fi
+                echo "dispatch attempt $i failed for $wf"
+                sleep 20
+              done
+            fi
+          done
+
+      - name: pace, then re-dispatch this loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 900
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/gd-keeper-sentinel.yml/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "re-dispatched (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 30
+          done
+          echo "::warning::could not re-dispatch the sentinel; the */30 cron is the backstop for the backstop"

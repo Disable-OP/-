@@ -170,3 +170,29 @@ jobs:
             sleep 30
           done
           echo "::warning::could not re-dispatch the chain; the 5-minute cron is the backstop"
+
+      - name: revive the backstop loop now and then
+        # Mutual revival: the backstop revives this loop, so this loop must
+        # revive the backstop, or the pair dies together the first time both
+        # chains break at once.  Every 12th run is enough - the backstop's own
+        # chain is faster than that, and each dispatch costs API budget.
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(( GITHUB_RUN_NUMBER % 12 ))
+          if [ "$n" != "0" ]; then
+            echo "run $GITHUB_RUN_NUMBER: backstop revival not due"
+            exit 0
+          fi
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/gd-keeper-backstop.yml/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "dispatched backstop (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 20
+          done
+          echo "::warning::could not revive the backstop; the sentinel will"
