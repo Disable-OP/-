@@ -33,7 +33,7 @@ concurrency:
 
 permissions:
   actions: write
-  variables: write
+  contents: write
 
 env:
   EXPECTED: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
@@ -50,13 +50,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
-          cur=$(gh variable get AI_GD_CONVERSATION_ID -R "$GITHUB_REPOSITORY" 2>/dev/null || true)
+          cur=$(gh api "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" \
+                  --jq '.content' 2>/dev/null | base64 -d 2>/dev/null | tr -d '[:space:]' || true)
           if [ "$cur" = "$EXPECTED" ]; then
             echo "pin already $EXPECTED"
             exit 0
           fi
-          gh variable set AI_GD_CONVERSATION_ID --body "$EXPECTED" -R "$GITHUB_REPOSITORY"
-          echo "pin ${cur:-<unset>} -> $EXPECTED"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" --jq '.sha' 2>/dev/null || true)
+          body=$(printf '%s\n' "$EXPECTED" | base64 -w0)
+          if [ -n "$sha" ]; then
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" \
+              -f message="pin guard: keep the keeper on $EXPECTED" \
+              -f content="$body" -f sha="$sha" >/dev/null
+          else
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" \
+              -f message="pin guard: seed the pin with $EXPECTED" \
+              -f content="$body" >/dev/null
+          fi
+          echo "pin ${cur:-<missing>} -> $EXPECTED"
 
       - name: re-enable the keeper
         env:

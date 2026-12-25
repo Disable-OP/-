@@ -57,9 +57,11 @@ env:
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   # The conversation this keeper owns.  Unusable pin -> newest usable for the
   # repo, so the chain survives a reaped sandbox without an edit.
-  # Read through the variable so gd-pin-guard.yml can repair a drifted pin
-  # without editing this file; the literal is the compiled-in default.
-  PINNED_CONVERSATION_ID: ${{ vars.AI_GD_CONVERSATION_ID || '4253bdcc-e760-4e77-a808-3c8a40c8d7b8' }}
+  # The literal is the compiled-in default.  .watchdog-pin (rewritten by
+  # gd-pin-guard.yml) wins when it is present and non-empty, so a drifted pin
+  # can be repaired without editing this workflow - the default GITHUB_TOKEN
+  # is not allowed to push changes to .github/workflows/.
+  PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   MIN_IDLE: "120"
   TOUCH_AFTER: "240"
 
@@ -86,11 +88,20 @@ jobs:
               >/dev/null 2>&1 && echo "enabled $wf" || true
           done
 
+      - name: read the pin file
+        run: |
+          if [ -s keeper/.watchdog-pin ]; then
+            echo "PIN_FILE=$(tr -d '[:space:]' < keeper/.watchdog-pin)" >> "$GITHUB_ENV"
+            echo "pin file: $(cat keeper/.watchdog-pin)"
+          else
+            echo "no .watchdog-pin - using PINNED_CONVERSATION_ID"
+          fi
+
       - name: resolve, touch and continue
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-          PIN: ${{ github.event.inputs.conversation_id || env.PINNED_CONVERSATION_ID }}
+          PIN: ${{ github.event.inputs.conversation_id || env.PIN_FILE || env.PINNED_CONVERSATION_ID }}
         run: |
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
             echo "::error::OPENHANDS_API_KEY is not set (secret or variable); the conversation cannot be continued"
