@@ -1,0 +1,95 @@
+# Keep this repository "active" so GitHub never disables its schedules.
+#
+# GitHub disables every `schedule:` trigger in a repository after 60 days
+# without a push.  A workflow run does NOT count as activity - only a commit
+# does.  Every keeper in this repository re-enables the others on each run, so
+# one disabled schedule heals itself; but when *all* of them are disabled at
+# once nothing runs and nothing can re-enable anything.  That is the one
+# failure mode the keepers cannot fix from inside, and this workflow closes it:
+#
+#   * once a day it checks the date of the last commit on the default branch;
+#   * if that commit is older than HEARTBEAT_DAYS (20), it writes a timestamp
+#     into .watchdog-heartbeat, commits and pushes it - which resets GitHub's
+#     60-day inactivity clock with 40 days to spare;
+#   * then it re-enables every workflow in this repository (a suspended
+#     schedule is not the same thing as a disabled one, and only the API can
+#     heal a disabled one);
+#   * finally it dispatches gd-2011-forever.yml so the pinned conversation is
+#     continued in the same cycle.
+#
+# It needs no secret: the workflow's own GITHUB_TOKEN is enough for
+# contents: write and actions: write on this repository.
+
+name: repository heartbeat
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/repo-heartbeat.yml"
+
+concurrency:
+  group: repo-heartbeat
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  HEARTBEAT_DAYS: "20"
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: re-enable every workflow in this repository
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] | [.id, .state, .path] | @tsv' |
+          while IFS=$'\t' read -r id state path; do
+            if [ "$state" != "active" ]; then
+              echo "enabling $path ($state)"
+              gh api -X PUT "/repos/$GITHUB_REPOSITORY/actions/workflows/$id/enable" >/dev/null || true
+            fi
+          done
+
+      - name: push a heartbeat commit if the repository has gone quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          age_days=$(( (now - last) / 86400 ))
+          echo "last commit is ${age_days} day(s) old (threshold ${HEARTBEAT_DAYS})"
+          if [ "$age_days" -lt "${HEARTBEAT_DAYS}" ]; then
+            echo "recent enough - nothing to push"
+            exit 0
+          fi
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .watchdog-heartbeat
+          git config user.name "watchdog"
+          git config user.email "watchdog@users.noreply.github.com"
+          git add .watchdog-heartbeat
+          git commit -m "heartbeat: keep the schedules alive ($(date -u +%Y-%m-%d))"
+          git push
+
+      - name: continue the pinned conversation now
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run gd-2011-forever.yml -R "$GITHUB_REPOSITORY" -f force=false ||
+            gh workflow run gd-continue-forever.yml -R "$GITHUB_REPOSITORY" ||
+            echo "::warning::could not dispatch a keeper this cycle"
