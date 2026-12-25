@@ -1,0 +1,140 @@
+# Keep the Geometry Dash 2.011 reconstruction conversation alive.
+#
+# This is the ONE keeper.  It does not pin a conversation id: every run it asks
+# the OpenHands API for the conversations of TARGET_REPO and continues the
+# newest usable one (a conversation whose sandbox is MISSING is never chosen,
+# and one with execution_status=running wins outright).  Start a new chat for
+# the repository and the next run picks it up; nothing has to be edited by hand.
+#
+# One run (keeper_always.py):
+#   1. resolve the conversation   - newest, or the one running right now;
+#   2. resume the sandbox         - the runtime pauses it after ~20 idle min and
+#                                   a paused sandbox cannot accept a message;
+#   3. touch the workspace        - idempotent file/create_directory, so the
+#                                   idle reaper never fires while it waits;
+#   4. post the continuation      - only when nothing is running and the chat
+#                                   has been quiet for MIN_IDLE seconds;
+#   5. verify                     - poll execution_status until it is running.
+#
+# The chain job re-dispatches this workflow with `always() && !cancelled()`, so
+# a failed run still hands over to a fresh one; the 5-minute cron is the
+# backstop for the case where the chain itself cannot dispatch.
+#
+# Required: repository secret or variable OPENHANDS_API_KEY.
+
+name: Keep the GD 2.011 conversation going
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Resolve and touch only, never post a message
+        required: false
+        default: "false"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/keep-gd-conversation-always.yml"
+      - "keeper_always.py"
+
+concurrency:
+  group: keep-gd-conversation
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: write
+
+env:
+  TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
+  MIN_IDLE: "120"
+  TOUCH_AFTER: "240"
+
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: keeper
+
+      - name: re-enable every workflow (GitHub disables schedules after 60 idle days)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" --paginate \
+            --jq '.workflows[] | select(.state != "active") | .path' 2>/dev/null |
+          sed 's#^.github/workflows/##' |
+          while read -r wf; do
+            [ -z "$wf" ] && continue
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/enable" \
+              >/dev/null 2>&1 && echo "enabled $wf" || true
+          done
+
+      - name: resolve, touch and continue
+        env:
+          OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          if [ -z "${OPENHANDS_API_KEY:-}" ]; then
+            echo "::error::OPENHANDS_API_KEY is not set (secret or variable); the conversation cannot be continued"
+            exit 1
+          fi
+          extra=""
+          if [ "$DRY_RUN" = "true" ]; then extra="--dry-run"; fi
+          python3 keeper/keeper_always.py \
+            --repo "$TARGET_REPO" \
+            --workspace "$WORKSPACE_PATH" \
+            --min-idle "$MIN_IDLE" \
+            --touch-after "$TOUCH_AFTER" \
+            $extra | tee /tmp/keeper.log
+
+      - name: record the run (keeps the repository active)
+        if: always()
+        continue-on-error: true
+        run: |
+          cd keeper
+          git config user.name "gd-keeper"
+          git config user.email "gd-keeper@users.noreply.github.com"
+          mkdir -p .keeper
+          {
+            echo "last_run=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            grep -E '^\[keeper\]' /tmp/keeper.log 2>/dev/null | tail -n 12 || true
+          } > .keeper/last-run.txt
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 20 ] || ! git diff --quiet -- .keeper; then
+            git add .keeper/last-run.txt
+            git commit -m "keeper: run $GITHUB_RUN_ID" >/dev/null
+            git pull --rebase --autostash origin main >/dev/null 2>&1 || true
+            git push origin HEAD:main || echo "::warning::could not push the run record"
+          fi
+
+  chain:
+    needs: [keep]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: re-dispatch this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 10
+          for i in 1 2 3; do
+            if gh api -X POST \
+                 "repos/$GITHUB_REPOSITORY/actions/workflows/keep-gd-conversation-always.yml/dispatches" \
+                 -f ref=main >/dev/null 2>&1; then
+              echo "dispatched (attempt $i)"
+              exit 0
+            fi
+            echo "dispatch attempt $i failed"
+            sleep 30
+          done
+          echo "::warning::could not re-dispatch the chain; the 5-minute cron is the backstop"
