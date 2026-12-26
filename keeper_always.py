@@ -16,7 +16,12 @@ One run does, in order:
   2. resume the sandbox when it is PAUSED (the runtime pauses after ~20 minutes
      of idleness and a paused sandbox cannot accept a message);
   3. touch the workspace with the idempotent `file/create_directory` call so
-     the idle reaper never fires while the conversation is merely waiting;
+     the idle reaper never fires while the conversation is merely waiting.
+     The path comes from the conversation itself (`repositories[].path`), not
+     from --workspace, because a sandbox can be rebuilt at a different path
+     (this conversation moved from /home/z/my-project to
+     /workspace/project/AI-GD-2.011-Reconstruction) and a stale path makes the
+     touch 404 while everything else still looks healthy;
   4. post the continuation prompt when nothing is running and the conversation
      has been quiet for --min-idle seconds;
   5. wait for execution_status to become running and report the result.
@@ -28,7 +33,7 @@ difference between "fine" and "broken".
 Usage:
   OPENHANDS_API_KEY=... python3 keeper_always.py \
       --repo Disable-OP/AI-GD-2.011-Reconstruction \
-      --workspace /workspace/project/AI-GD-2.011-Reconstruction \
+      [--workspace /workspace/project/AI-GD-2.011-Reconstruction] \
       [--pin 4253bdcc-e760-4e77-a808-3c8a40c8d7b8] [--dry-run]
 """
 import argparse
@@ -180,6 +185,20 @@ def choose(key, repo):
     return conv, "newest usable"
 
 
+def workspace_of(conv, fallback):
+    """The workspace path the sandbox actually has, not the one we remember.
+
+    A rebuilt sandbox can mount the repo somewhere else (this conversation moved
+    from /home/z/my-project to /workspace/project/...), and touching the old
+    path returns 404 without failing the run, so the reaper would win silently.
+    """
+    for repo in conv.get("repositories") or []:
+        path = (repo or {}).get("path")
+        if path:
+            return path
+    return fallback
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -220,7 +239,10 @@ def main():
     conv_url = conv.get("conversation_url") or ""
     skey = conv.get("session_api_key") or ""
     idle = age_seconds(conv.get("updated_at"))
+    workspace = workspace_of(conv, args.workspace)
     log(f"chose {cid} ({why}): exec={exec_status} sandbox={sandbox_status} idle={idle}s")
+    if workspace != args.workspace:
+        log(f"workspace {workspace} (conversation), not {args.workspace}")
 
     if sandbox_status == "PAUSED" and sandbox_id and not args.dry_run:
         status, body = request("POST", f"{API_BASE}/api/v1/sandboxes/{sandbox_id}/resume", key)
@@ -228,12 +250,12 @@ def main():
         time.sleep(5)
 
     if conv_url and idle >= args.touch_after:
-        target = conv_url + "/file/create_directory?path=" + urllib.parse.quote(args.workspace)
+        target = conv_url + "/file/create_directory?path=" + urllib.parse.quote(workspace)
         if args.dry_run:
-            log(f"dry-run: would touch {args.workspace}")
+            log(f"dry-run: would touch {workspace}")
         else:
             status, _ = request("POST", target, key, headers={"X-Session-API-Key": skey}, timeout=25)
-            log(f"touch {args.workspace} -> HTTP {status}")
+            log(f"touch {workspace} -> HTTP {status}")
 
     if exec_status.lower() == "running":
         log("an agent is already running - nothing to prompt")
@@ -244,7 +266,7 @@ def main():
 
     payload = {"role": "user",
                "content": [{"type": "text",
-                            "text": PROMPT.format(workspace=args.workspace, repo=args.repo)}],
+                            "text": PROMPT.format(workspace=workspace, repo=args.repo)}],
                "run": True}
     if args.dry_run:
         log("dry-run: would post the continuation prompt")

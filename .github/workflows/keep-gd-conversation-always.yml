@@ -54,6 +54,10 @@ permissions:
 
 env:
   TARGET_REPO: Disable-OP/AI-GD-2.011-Reconstruction
+  # Fallback only: keeper_always.py prefers repositories[].path from the
+  # conversation, so a sandbox rebuilt at a different mount point (this chat
+  # moved from /home/z/my-project to /workspace/project/...) keeps being
+  # touched instead of silently 404-ing until the reaper wins.
   WORKSPACE_PATH: /workspace/project/AI-GD-2.011-Reconstruction
   # The conversation this keeper owns.  Unusable pin -> newest usable for the
   # repo, so the chain survives a reaped sandbox without an edit.
