@@ -150,11 +150,15 @@ jobs:
           grep -q "continuation started" /tmp/keeper.log 2>/dev/null && posted=true
           echo "last commit ${days}d ago, posted=$posted"
           chosen=$(sed -n 's/.*chose \([0-9a-f-]\{36\}\).*/\1/p' /tmp/keeper.log 2>/dev/null | tail -n1 || true)
+          # Compare against the file, not $PIN: this step has no PIN env (only
+          # the resolve step does), so ${PIN:-} was always empty and every run
+          # rewrote the same id and committed a bogus "follow" line.
+          cur=$(tr -d '[:space:]' < .watchdog-pin 2>/dev/null || true)
           pin_changed=false
-          if [ -n "$chosen" ] && [ "$chosen" != "${PIN:-}" ]; then
+          if [ -n "$chosen" ] && [ "$chosen" != "$cur" ]; then
             printf '%s\n' "$chosen" > .watchdog-pin
             pin_changed=true
-            echo "pin ${PIN:-<none>} -> $chosen"
+            echo "pin ${cur:-<none>} -> $chosen"
           fi
           msg="keeper: run $GITHUB_RUN_ID"
           if [ "$pin_changed" = "true" ]; then

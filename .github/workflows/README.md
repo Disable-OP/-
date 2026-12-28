@@ -15,6 +15,14 @@ hand-started replacement chat is picked up on the next run without an edit.  A
 conversation with `execution_status=running` always wins, because that is the
 chat an agent is working in right now.
 
+The pin is also checked against `TARGET_REPO`: `keeper_always.py` refuses a pin
+whose `selected_repository` is a different repository (a hand-edited or copied
+id) and falls back to the newest usable conversation for the repo, so a stray
+pin can never move the loop onto an unrelated chat.  The run-record step
+compares the chosen id with `.watchdog-pin` itself - not with a `$PIN` variable
+that only the resolve step has - so it stops writing a bogus `keeper: follow`
+commit on every run.
+
 The pin is sticky.  A different conversation for the same repository that
 happens to be `running` does not take it over, and `.watchdog-pin` is only
 rewritten when the pin becomes unusable (a `MISSING` sandbox, a deleted chat),

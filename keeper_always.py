@@ -159,13 +159,21 @@ def fetch(key, cid):
     return body if isinstance(body, dict) and body.get("id") else None
 
 
-def pinned(key, cid):
-    """The conversation named by --pin, when it is still worth continuing."""
+def pinned(key, cid, repo=""):
+    """The conversation named by --pin, when it is still worth continuing.
+
+    A pin that belongs to another repository is refused: the pin exists to
+    keep THIS repository's chat alive, and a hand-edited or copied id would
+    otherwise move the whole loop onto an unrelated conversation.
+    """
     conv = fetch(key, norm(cid))
     if not conv:
         return None, "the pinned conversation is not visible to this key"
     if str(conv.get("sandbox_status") or "").upper() == "MISSING":
         return None, "the pinned conversation has a MISSING sandbox"
+    owner = conv.get("selected_repository")
+    if repo and owner and owner.lower() != repo.lower():
+        return None, "the pinned conversation belongs to %s, not %s" % (owner, repo)
     return conv, "pinned"
 
 
@@ -257,7 +265,7 @@ def main():
 
     conv, why = (None, "no pin")
     if args.pin:
-        conv, why = pinned(key, args.pin)
+        conv, why = pinned(key, args.pin, args.repo)
         if conv is None:
             log(f"pin {args.pin} unusable ({why}) - falling back to the newest conversation")
         else:
