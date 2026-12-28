@@ -15,6 +15,14 @@ hand-started replacement chat is picked up on the next run without an edit.  A
 conversation with `execution_status=running` always wins, because that is the
 chat an agent is working in right now.
 
+The pin follows the live chat.  When the pinned conversation is idle and a
+different conversation for the same repository is `running`, the keeper takes
+the running one and writes it into `.watchdog-pin`, so a new chat is continued
+without touching any file.  A *running* pin never yields, so two chats cannot
+swap the prompt back and forth.  `gd-pin-guard.yml` therefore only *seeds* the
+pin when the file is missing or not a conversation id; it repairs liveness
+(re-enable, stale dispatch) but never overwrites a valid pin.
+
 One run does five things: resolve, resume a `PAUSED` sandbox, touch the
 workspace (`file/create_directory`, idempotent, so the 20-minute idle reaper
 never fires), post the continuation prompt when nothing is running and the chat

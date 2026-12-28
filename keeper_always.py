@@ -161,6 +161,31 @@ def pinned(key, cid):
     return conv, "pinned"
 
 
+def pin_superseded(key, repo, conv):
+    """A newer chat for the repo is running while the pinned one is not.
+
+    The pin exists so two live chats cannot bounce the prompt back and forth.
+    That only holds while the pinned chat is the one being used: when it has
+    gone quiet and a newer conversation for the same repository is running, the
+    newer chat is where the work is happening, and following it is what "always
+    continue the conversation" means.  A running pin never yields, so the two
+    can never swap the prompt between them.
+    """
+    if str(conv.get("execution_status") or "").lower() == "running":
+        return None
+    pin_id = norm(conv.get("id"))
+    for it in all_conversations(key, repo)[:5]:
+        if norm(it.get("id")) == pin_id:
+            continue
+        if str(it.get("sandbox_status") or "").upper() == "MISSING":
+            continue
+        if str(it.get("execution_status") or "").lower() == "running":
+            other = fetch(key, it.get("id"))
+            if other:
+                return other
+    return None
+
+
 def choose(key, repo):
     """The conversation to keep alive, with the reason for choosing it."""
     cands = all_conversations(key, repo)
@@ -225,7 +250,13 @@ def main():
         if conv is None:
             log(f"pin {args.pin} unusable ({why}) - falling back to the newest conversation")
         else:
-            log(f"pin {args.pin} is live")
+            newer = pin_superseded(key, args.repo, conv)
+            if newer is not None:
+                log(f"pin {args.pin} is idle and {dash(newer.get('id'))} is running"
+                    " - following the live chat")
+                conv, why = newer, "live chat"
+            else:
+                log(f"pin {args.pin} is live")
     if conv is None:
         conv, why = choose(key, args.repo)
     if conv is None:

@@ -45,15 +45,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: pin the conversation (idempotent)
+      - name: seed the pin only when it is missing or invalid
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -u
           cur=$(gh api "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" \
                   --jq '.content' 2>/dev/null | base64 -d 2>/dev/null | tr -d '[:space:]' || true)
-          if [ "$cur" = "$EXPECTED" ]; then
-            echo "pin already $EXPECTED"
+          if printf '%s' "$cur" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+            echo "pin is a valid conversation id ($cur) - leaving it alone"
             exit 0
           fi
           sha=$(gh api "repos/$GITHUB_REPOSITORY/contents/.watchdog-pin" --jq '.sha' 2>/dev/null || true)

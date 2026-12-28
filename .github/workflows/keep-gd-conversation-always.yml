@@ -140,9 +140,20 @@ jobs:
           posted=false
           grep -q "continuation started" /tmp/keeper.log 2>/dev/null && posted=true
           echo "last commit ${days}d ago, posted=$posted"
-          if [ "$days" -ge 20 ] || [ "$posted" = "true" ]; then
-            git add .keeper/last-run.txt
-            git commit -m "keeper: run $GITHUB_RUN_ID" >/dev/null
+          chosen=$(sed -n 's/.*chose \([0-9a-f-]\{36\}\).*/\1/p' /tmp/keeper.log 2>/dev/null | tail -n1 || true)
+          pin_changed=false
+          if [ -n "$chosen" ] && [ "$chosen" != "${PIN:-}" ]; then
+            printf '%s\n' "$chosen" > .watchdog-pin
+            pin_changed=true
+            echo "pin ${PIN:-<none>} -> $chosen"
+          fi
+          msg="keeper: run $GITHUB_RUN_ID"
+          if [ "$pin_changed" = "true" ]; then
+            msg="keeper: follow $chosen (run $GITHUB_RUN_ID)"
+          fi
+          if [ "$days" -ge 20 ] || [ "$posted" = "true" ] || [ "$pin_changed" = "true" ]; then
+            git add .keeper/last-run.txt .watchdog-pin
+            git commit -m "$msg" >/dev/null
             git pull --rebase --autostash origin main >/dev/null 2>&1 || true
             git push origin HEAD:main || echo "::warning::could not push the run record"
           fi
