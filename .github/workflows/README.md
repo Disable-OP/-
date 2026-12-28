@@ -15,11 +15,13 @@ hand-started replacement chat is picked up on the next run without an edit.  A
 conversation with `execution_status=running` always wins, because that is the
 chat an agent is working in right now.
 
-The pin follows the live chat.  When the pinned conversation is idle and a
-different conversation for the same repository is `running`, the keeper takes
-the running one and writes it into `.watchdog-pin`, so a new chat is continued
-without touching any file.  A *running* pin never yields, so two chats cannot
-swap the prompt back and forth.  `gd-pin-guard.yml` therefore only *seeds* the
+The pin is sticky.  A different conversation for the same repository that
+happens to be `running` does not take it over, and `.watchdog-pin` is only
+rewritten when the pin becomes unusable (a `MISSING` sandbox, a deleted chat),
+so the chat the user pinned is the chat that is continued.  Set the repository
+variable `KEEPER_FOLLOW_RUNNING=true` (or pass `follow_running: true` to a
+manual run) to restore the old follow-the-live-chat behaviour, where a running
+chat for the repo walked the pin - and `.watchdog-pin` - over to itself.  `gd-pin-guard.yml` therefore only *seeds* the
 pin when the file is missing or not a conversation id; it repairs liveness
 (re-enable, stale dispatch) but never overwrites a valid pin.
 

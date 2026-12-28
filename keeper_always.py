@@ -7,12 +7,20 @@ only falls back to the newest usable one when the pin is gone (a MISSING
 sandbox, a deleted chat), so a hand-started replacement session still gets
 picked up.  Without --pin it is fully stateless and always takes the newest.
 
+The pin is STICKY: another conversation for the same repository that happens
+to be running does not take it over.  Pass --follow-running to get the old
+behaviour back (the pin follows whichever chat is running).  Stickiness is the
+default because a running automation or a second hand-started chat used to be
+enough to walk the pin - and .watchdog-pin with it - away from the chat the
+user actually wants continued.
+
 One run does, in order:
 
   1. resolve the conversation: the --pin target when it still has a sandbox,
      otherwise every conversation for --repo and the newest one whose sandbox
-     is not MISSING; a conversation with execution_status=running wins over a
-     newer idle one, because that is the chat an agent is working in right now;
+     is not MISSING; with --follow-running a running conversation wins over a
+     newer idle one, because that is the chat an agent is working in right now
+     (without it the pin never yields);
   2. resume the sandbox when it is PAUSED (the runtime pauses after ~20 minutes
      of idleness and a paused sandbox cannot accept a message);
   3. touch the workspace with the idempotent `file/create_directory` call so
@@ -236,6 +244,9 @@ def main():
     ap.add_argument("--pin", default=os.environ.get("PINNED_CONVERSATION_ID", ""),
                     help="conversation to continue; falls back to the newest "
                          "usable one for --repo when it is gone")
+    ap.add_argument("--follow-running", action="store_true",
+                    help="let a running conversation for --repo take over the "
+                         "pin (default: the pin is sticky)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -250,13 +261,13 @@ def main():
         if conv is None:
             log(f"pin {args.pin} unusable ({why}) - falling back to the newest conversation")
         else:
-            newer = pin_superseded(key, args.repo, conv)
+            newer = pin_superseded(key, args.repo, conv) if args.follow_running else None
             if newer is not None:
                 log(f"pin {args.pin} is idle and {dash(newer.get('id'))} is running"
-                    " - following the live chat")
+                    " - following the live chat (--follow-running)")
                 conv, why = newer, "live chat"
             else:
-                log(f"pin {args.pin} is live")
+                log(f"pin {args.pin} is live (sticky: another chat cannot take it)")
     if conv is None:
         conv, why = choose(key, args.repo)
     if conv is None:

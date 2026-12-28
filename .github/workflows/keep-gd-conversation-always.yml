@@ -38,6 +38,10 @@ on:
         description: Continue this conversation instead of PINNED_CONVERSATION_ID
         required: false
         default: ""
+      follow_running:
+        description: Let a running chat for the same repo take over the pin
+        required: false
+        default: "false"
   push:
     branches: [main]
     paths:
@@ -68,6 +72,10 @@ env:
   PINNED_CONVERSATION_ID: 4253bdcc-e760-4e77-a808-3c8a40c8d7b8
   MIN_IDLE: "120"
   TOUCH_AFTER: "240"
+  # The pin is sticky: another chat for the same repository that happens to be
+  # running does not take it over.  Set the repository variable
+  # KEEPER_FOLLOW_RUNNING=true to get the old follow-the-live-chat behaviour.
+  FOLLOW_RUNNING: ${{ vars.KEEPER_FOLLOW_RUNNING || 'false' }}
 
 jobs:
   keep:
@@ -105,6 +113,7 @@ jobs:
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY || vars.OPENHANDS_API_KEY }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          FOLLOW: ${{ github.event.inputs.follow_running || env.FOLLOW_RUNNING }}
           PIN: ${{ github.event.inputs.conversation_id || env.PIN_FILE || env.PINNED_CONVERSATION_ID }}
         run: |
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then
@@ -113,6 +122,7 @@ jobs:
           fi
           extra=""
           if [ "$DRY_RUN" = "true" ]; then extra="--dry-run"; fi
+          if [ "${FOLLOW:-false}" = "true" ]; then extra="$extra --follow-running"; fi
           python3 keeper/keeper_always.py \
             --repo "$TARGET_REPO" \
             --workspace "$WORKSPACE_PATH" \
