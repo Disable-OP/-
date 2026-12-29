@@ -23,15 +23,17 @@ compares the chosen id with `.watchdog-pin` itself - not with a `$PIN` variable
 that only the resolve step has - so it stops writing a bogus `keeper: follow`
 commit on every run.
 
-The pin is sticky.  A different conversation for the same repository that
-happens to be `running` does not take it over, and `.watchdog-pin` is only
-rewritten when the pin becomes unusable (a `MISSING` sandbox, a deleted chat),
-so the chat the user pinned is the chat that is continued.  Set the repository
-variable `KEEPER_FOLLOW_RUNNING=true` (or pass `follow_running: true` to a
-manual run) to restore the old follow-the-live-chat behaviour, where a running
-chat for the repo walked the pin - and `.watchdog-pin` - over to itself.  `gd-pin-guard.yml` therefore only *seeds* the
-pin when the file is missing or not a conversation id; it repairs liveness
-(re-enable, stale dispatch) but never overwrites a valid pin.
+The keeper follows the chat you are in.  A conversation takes over the pin
+when it is `running` AND was updated more recently than the pin (30 s margin).
+Right after a continuation the chosen chat is the freshest, so the pin stays
+put; as soon as you type in another chat for the repo, that chat wins and
+`.watchdog-pin` is rewritten on the next run.  The 30 s margin and the
+"must be running" test are what stop two live chats from bouncing the prompt
+back and forth.  Pass `follow_running: false` to a manual run, or set the
+repository variable `KEEPER_FOLLOW_RUNNING=false`, to force the sticky pin
+again.  `gd-pin-guard.yml` only *seeds* the pin when the file is missing or
+not a conversation id; it repairs liveness (re-enable, stale dispatch) but
+never overwrites a valid pin.
 
 One run does five things: resolve, resume a `PAUSED` sandbox, touch the
 workspace (`file/create_directory`, idempotent, so the 20-minute idle reaper
