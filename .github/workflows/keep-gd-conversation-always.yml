@@ -1,11 +1,12 @@
 # Keep the Geometry Dash 2.011 reconstruction conversation alive.
 #
-# This is the ONE keeper.  It continues PINNED_CONVERSATION_ID on every run and
-# only falls back to the newest usable conversation for TARGET_REPO when the
-# pin is gone (MISSING sandbox, deleted chat) - so a replacement chat started
-# by hand is picked up automatically, and a live pin is never abandoned for a
-# newer one.  Set the pin with the `conversation_id` input of a manual run, or
-# edit the env block below.
+# This is the ONE keeper.  Every run it continues the conversation the user is
+# actually in: the freshest *running* chat for TARGET_REPO wins, then
+# PINNED_CONVERSATION_ID, then the newest usable chat.  The pin therefore
+# cannot go stale - start a new chat for the repo and the next run moves to it
+# (pass follow_running=false to a manual run to force the sticky pin).  Set the
+# pin explicitly with the `conversation_id` input of a manual run, or edit the
+# env block below.
 #
 # One run (keeper_always.py):
 #   1. resolve the conversation   - the pin, else newest, else the one running;
@@ -112,7 +113,11 @@ jobs:
           # `||` on github.event.inputs is wrong here: a dispatch sends the
           # string "false", which is truthy and would mask the repository
           # variable, so compare explicitly.
-          FOLLOW: ${{ github.event.inputs.follow_running == 'true' || vars.KEEPER_FOLLOW_RUNNING == 'true' }}
+          # Default ON: the keeper follows whichever chat is running and was
+          # updated most recently (the one the user is typing in).  Pass
+          # follow_running=false, or set the variable KEEPER_FOLLOW_RUNNING=false,
+          # to force the sticky pin instead.
+          FOLLOW: ${{ github.event.inputs.follow_running != 'false' && vars.KEEPER_FOLLOW_RUNNING != 'false' }}
           PIN: ${{ github.event.inputs.conversation_id || env.PIN_FILE || env.PINNED_CONVERSATION_ID }}
         run: |
           if [ -z "${OPENHANDS_API_KEY:-}" ]; then

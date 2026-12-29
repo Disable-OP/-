@@ -178,24 +178,30 @@ def pinned(key, cid, repo=""):
 
 
 def pin_superseded(key, repo, conv):
-    """A newer chat for the repo is running while the pinned one is not.
+    """A chat the user has started more recently is running; follow it.
 
-    The pin exists so two live chats cannot bounce the prompt back and forth.
-    That only holds while the pinned chat is the one being used: when it has
-    gone quiet and a newer conversation for the same repository is running, the
-    newer chat is where the work is happening, and following it is what "always
-    continue the conversation" means.  A running pin never yields, so the two
-    can never swap the prompt between them.
+    The pin exists so two live chats cannot bounce the prompt back and forth,
+    and that still holds: a conversation only takes over when it is running
+    AND its updated_at is fresher than the pin's.  Right after this keeper
+    posts a continuation the chosen chat becomes the freshest one, so the pin
+    is stable; the moment the user types in another chat, that chat is fresher
+    and the loop moves there.
+
+    Being "running" alone is not enough any more.  The keeper's own
+    continuation makes the pinned chat run for minutes, and the old rule
+    ("a running pin never yields") therefore meant a hand-started replacement
+    chat could never take over.
     """
-    if str(conv.get("execution_status") or "").lower() == "running":
-        return None
     pin_id = norm(conv.get("id"))
+    pin_age = age_seconds(conv.get("updated_at"))
     for it in all_conversations(key, repo)[:5]:
         if norm(it.get("id")) == pin_id:
             continue
         if str(it.get("sandbox_status") or "").upper() == "MISSING":
             continue
-        if str(it.get("execution_status") or "").lower() == "running":
+        if str(it.get("execution_status") or "").lower() != "running":
+            continue
+        if age_seconds(it.get("updated_at")) + 30 > pin_age:
             other = fetch(key, it.get("id"))
             if other:
                 return other
@@ -271,8 +277,8 @@ def main():
         else:
             newer = pin_superseded(key, args.repo, conv) if args.follow_running else None
             if newer is not None:
-                log(f"pin {args.pin} is idle and {dash(newer.get('id'))} is running"
-                    " - following the live chat (--follow-running)")
+                log(f"pin {args.pin} was superseded by {dash(newer.get('id'))}"
+                    " - following the fresher running chat (--follow-running)")
                 conv, why = newer, "live chat"
             else:
                 log(f"pin {args.pin} is live (sticky: another chat cannot take it)")
