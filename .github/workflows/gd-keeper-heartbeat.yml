@@ -16,7 +16,9 @@
 # the keeper, reads the newest keeper run, and dispatches a fresh one when that
 # run is missing, older than STALE_MINUTES, or ended in failure.  It never
 # dispatches while a keeper run is queued or in progress, so it cannot pile
-# runs up behind the keeper's own chain.
+# runs up behind the keeper's own chain - except that a run stuck in the queue
+# past QUEUE_LIMIT_MINUTES is cancelled and replaced, because a queued run that
+# never starts would otherwise make every loop wait forever.
 #
 # It is deliberately cheap: no checkout, no Python, one `gh api` list call.
 
@@ -41,6 +43,10 @@ permissions:
 env:
   KEEPER: keep-gd-conversation-always.yml
   STALE_MINUTES: "12"
+  # A run that never leaves the queue (runner shortage, a stuck concurrency
+  # group) blocks every loop that treats "queued" as healthy.  Past this age
+  # the heartbeat cancels it and dispatches a replacement.
+  QUEUE_LIMIT_MINUTES: "20"
 
 jobs:
   heartbeat:
@@ -65,21 +71,32 @@ jobs:
           set -u
           last=$(gh api \
                    "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?per_page=1" \
-                   --jq '.workflow_runs[0] | [.created_at, .status, .conclusion] | @tsv' \
+                   --jq '.workflow_runs[0] | [.id, .created_at, .status, .conclusion] | @tsv' \
                  2>/dev/null || true)
           dispatch=0
           if [ -z "$last" ]; then
             echo "no keeper run found - dispatching"
             dispatch=1
           else
-            created=$(printf '%s' "$last" | cut -f1)
-            status=$(printf '%s' "$last" | cut -f2)
-            conclusion=$(printf '%s' "$last" | cut -f3)
+            run_id=$(printf '%s' "$last" | cut -f1)
+            created=$(printf '%s' "$last" | cut -f2)
+            status=$(printf '%s' "$last" | cut -f3)
+            conclusion=$(printf '%s' "$last" | cut -f4)
             age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
-            echo "last keeper run: $created (${age}s ago) status=$status conclusion=$conclusion"
+            echo "last keeper run: $run_id $created (${age}s ago) status=$status conclusion=$conclusion"
             case "$status" in
-              in_progress|queued|waiting|pending|requested)
+              in_progress)
                 echo "keeper is already running - nothing to do" ;;
+              queued|waiting|pending|requested)
+                if [ "$age" -gt $(( QUEUE_LIMIT_MINUTES * 60 )) ]; then
+                  echo "keeper run $run_id has been $status for ${age}s - cancelling it"
+                  gh api -X POST \
+                    "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" \
+                    >/dev/null 2>&1 || echo "::warning::cancel of $run_id failed"
+                  dispatch=1
+                else
+                  echo "keeper is queued - nothing to do"
+                fi ;;
               *)
                 if [ "$age" -gt $(( STALE_MINUTES * 60 )) ]; then
                   echo "keeper is stale - dispatching"

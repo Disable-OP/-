@@ -58,6 +58,24 @@ newest keeper run, and dispatches a fresh one when that run is missing, older
 than `STALE_MINUTES` (12), or ended in `failure`/`cancelled`/`timed_out`.  It
 never dispatches while a keeper run is queued or in progress.
 
+## 2026-12-29: a run stuck in the queue no longer stalls the loop
+
+All three loops used to treat a `queued` keeper run as healthy and wait for it.
+That is right for the normal case - the chain dispatches while the previous run
+is still finishing - but it is wrong when the run never starts at all: runner
+shortage, a stalled concurrency group, or a GitHub incident leaves the run
+`queued` for hours, the keeper's own chain sits inside that run, and every loop
+that would notice keeps reporting "already running".  Run 52449069795 sat in
+the queue for 20+ minutes on 2026-12-29 while the loop survived only because a
+second run happened to start.
+
+`gd-keeper-heartbeat.yml`, `gd-keeper-backstop.yml` and
+`gd-keeper-sentinel.yml` now cancel a keeper run that has been `queued` /
+`waiting` / `pending` / `requested` for more than `QUEUE_LIMIT_MINUTES` (20) and
+dispatch a replacement in the same pass.  Cancelling a run that never started
+cannot double-post: the keeper is the only writer and it posts at most one
+prompt per run, after the cooldown check.
+
 Two independent schedulers (`*/5` on the keeper, `*/10` on the heartbeat) and
 two independent dispatch paths (the chain, the heartbeat) mean a single dropped
 schedule or a single failed dispatch no longer stops the conversation.

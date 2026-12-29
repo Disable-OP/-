@@ -40,6 +40,9 @@ permissions:
 
 env:
   STALE_MINUTES: "20"
+  # A run that never leaves the queue blocks the keeper's chain and makes both
+  # loops wait on it.  Past this age the sentinel cancels it and re-dispatches.
+  QUEUE_LIMIT_MINUTES: "20"
   KEEPER: keep-gd-conversation-always.yml
   BACKSTOP: gd-keeper-backstop.yml
 
@@ -55,18 +58,31 @@ jobs:
           now=$(date +%s)
           for wf in "$KEEPER" "$BACKSTOP"; do
             info=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?per_page=1" \
-                     --jq '.workflow_runs[0] | "\(.created_at) \(.status) \(.conclusion)"' 2>/dev/null)
+                     --jq '.workflow_runs[0] | "\(.id) \(.created_at) \(.status) \(.conclusion)"' 2>/dev/null)
             if [ -z "$info" ]; then
               echo "$wf: no runs visible - dispatching"
               stale=1
             else
-              created=$(echo "$info" | cut -d' ' -f1)
-              status=$(echo "$info" | cut -d' ' -f2)
-              concl=$(echo "$info" | cut -d' ' -f3)
+              run_id=$(echo "$info" | cut -d' ' -f1)
+              created=$(echo "$info" | cut -d' ' -f2)
+              status=$(echo "$info" | cut -d' ' -f3)
+              concl=$(echo "$info" | cut -d' ' -f4)
               age=$(( (now - $(date -d "$created" +%s)) / 60 ))
-              echo "$wf: age=${age}m status=$status conclusion=$concl"
+              echo "$wf: run $run_id age=${age}m status=$status conclusion=$concl"
               stale=0
-              if [ "$age" -ge "$STALE_MINUTES" ] && [ "$status" != "in_progress" ]; then stale=1; fi
+              case "$status" in
+                queued|waiting|pending|requested)
+                  if [ "$age" -ge "$QUEUE_LIMIT_MINUTES" ]; then
+                    echo "$wf: run $run_id stuck in the queue for ${age}m - cancelling"
+                    gh api -X POST \
+                      "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" \
+                      >/dev/null 2>&1 || echo "::warning::cancel of $run_id failed"
+                    stale=1
+                  fi ;;
+                in_progress) : ;;
+                *)
+                  if [ "$age" -ge "$STALE_MINUTES" ]; then stale=1; fi ;;
+              esac
               if [ "$concl" = "failure" ] || [ "$concl" = "cancelled" ] || [ "$concl" = "timed_out" ]; then stale=1; fi
             fi
             if [ "$stale" = "1" ]; then

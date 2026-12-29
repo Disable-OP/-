@@ -41,6 +41,9 @@ permissions:
 env:
   KEEPER: keep-gd-conversation-always.yml
   STALE_MINUTES: "12"
+  # A run that never leaves the queue blocks the keeper's own chain.  Past this
+  # age the backstop cancels it and dispatches a replacement.
+  QUEUE_LIMIT_MINUTES: "20"
 
 jobs:
   check:
@@ -69,22 +72,36 @@ jobs:
         run: |
           row=$(gh api \
                  "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?per_page=1" \
-                 --jq '.workflow_runs[0] | [.created_at, .status, .conclusion] | @tsv' \
+                 --jq '.workflow_runs[0] | [.id, .created_at, .status, .conclusion] | @tsv' \
                  2>/dev/null || true)
           echo "last $KEEPER run: ${row:-none}"
-          ts=$(printf '%s' "$row" | cut -f1)
-          st=$(printf '%s' "$row" | cut -f2)
-          cc=$(printf '%s' "$row" | cut -f3)
+          rid=$(printf '%s' "$row" | cut -f1)
+          ts=$(printf '%s' "$row" | cut -f2)
+          st=$(printf '%s' "$row" | cut -f3)
+          cc=$(printf '%s' "$row" | cut -f4)
           need=1
           if [ -n "$ts" ]; then
             age=$(( ( $(date -u +%s) - $(date -u -d "$ts" +%s) ) / 60 ))
-            echo "age ${age} min, status ${st}, conclusion ${cc}"
-            if [ "$st" = "in_progress" ] || [ "$st" = "queued" ]; then
-              echo "the keeper is running - nothing to do"
-              need=0
-            elif [ "$age" -lt "$STALE_MINUTES" ] && [ "$cc" != "failure" ]; then
-              need=0
-            fi
+            echo "run ${rid}: age ${age} min, status ${st}, conclusion ${cc}"
+            case "$st" in
+              in_progress)
+                echo "the keeper is running - nothing to do"
+                need=0 ;;
+              queued|waiting|pending|requested)
+                if [ "$age" -ge "$QUEUE_LIMIT_MINUTES" ]; then
+                  echo "run ${rid} stuck in the queue for ${age} min - cancelling"
+                  gh api -X POST \
+                    "repos/$GITHUB_REPOSITORY/actions/runs/$rid/cancel" \
+                    >/dev/null 2>&1 || echo "::warning::cancel of $rid failed"
+                else
+                  echo "the keeper is queued - nothing to do"
+                  need=0
+                fi ;;
+              *)
+                if [ "$age" -lt "$STALE_MINUTES" ] && [ "$cc" != "failure" ]; then
+                  need=0
+                fi ;;
+            esac
           fi
           if [ "$need" = "0" ]; then
             echo "keeper is healthy"
