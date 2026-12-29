@@ -88,13 +88,27 @@ jobs:
               in_progress)
                 echo "keeper is already running - nothing to do" ;;
               queued|waiting|pending|requested)
-                if [ "$age" -gt $(( QUEUE_LIMIT_MINUTES * 60 )) ]; then
-                  echo "keeper run $run_id has been $status for ${age}s - cancelling it"
-                  gh api -X POST \
-                    "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" \
-                    >/dev/null 2>&1 || echo "::warning::cancel of $run_id failed"
-                  dispatch=1
-                else
+                # Runs queue FIFO inside the keeper's concurrency group, so the
+                # head is what blocks.  Cancel every queued keeper run past the
+                # limit, not just the newest.
+                qrows=$(gh api \
+                          "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?status=queued&per_page=30" \
+                          --jq '.workflow_runs[] | [.id, .created_at] | @tsv' 2>/dev/null || true)
+                set -- $qrows
+                while [ "$#" -ge 2 ]; do
+                  qid=$1
+                  qts=$2
+                  shift 2
+                  qage=$(( $(date -u +%s) - $(date -u -d "$qts" +%s) ))
+                  if [ "$qage" -gt $(( QUEUE_LIMIT_MINUTES * 60 )) ]; then
+                    echo "queued keeper run ${qid} is ${qage}s old - cancelling"
+                    gh api -X POST \
+                      "repos/$GITHUB_REPOSITORY/actions/runs/$qid/cancel" \
+                      >/dev/null 2>&1 || echo "::warning::cancel of ${qid} failed"
+                    dispatch=1
+                  fi
+                done
+                if [ "$dispatch" != "1" ]; then
                   echo "keeper is queued - nothing to do"
                 fi ;;
               *)

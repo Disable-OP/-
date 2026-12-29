@@ -70,11 +70,20 @@ the queue for 20+ minutes on 2026-12-29 while the loop survived only because a
 second run happened to start.
 
 `gd-keeper-heartbeat.yml`, `gd-keeper-backstop.yml` and
-`gd-keeper-sentinel.yml` now cancel a keeper run that has been `queued` /
+`gd-keeper-sentinel.yml` now cancel every keeper run that has been `queued` /
 `waiting` / `pending` / `requested` for more than `QUEUE_LIMIT_MINUTES` (20) and
 dispatch a replacement in the same pass.  Cancelling a run that never started
 cannot double-post: the keeper is the only writer and it posts at most one
 prompt per run, after the cooldown check.
+
+The first version of the guard looked only at the newest run, and that is not
+enough: the keeper's `concurrency` group (`keep-gd-conversation`,
+`cancel-in-progress: false`) queues runs FIFO, so the run that blocks is the
+oldest queued one, while the newest is merely behind it.  On 2026-12-29 two
+runs (52449069795 from 04:29, 52452073491 from 04:52) sat queued with no job
+assigned and no run in progress, and the "newest is only 10 minutes old" answer
+kept the loop stalled.  All three loops now list `?status=queued&per_page=30`
+and cancel every entry past the limit.
 
 Two independent schedulers (`*/5` on the keeper, `*/10` on the heartbeat) and
 two independent dispatch paths (the chain, the heartbeat) mean a single dropped

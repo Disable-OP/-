@@ -88,14 +88,30 @@ jobs:
                 echo "the keeper is running - nothing to do"
                 need=0 ;;
               queued|waiting|pending|requested)
-                if [ "$age" -ge "$QUEUE_LIMIT_MINUTES" ]; then
-                  echo "run ${rid} stuck in the queue for ${age} min - cancelling"
-                  gh api -X POST \
-                    "repos/$GITHUB_REPOSITORY/actions/runs/$rid/cancel" \
-                    >/dev/null 2>&1 || echo "::warning::cancel of $rid failed"
-                else
+                # The newest run is not the one that blocks: GitHub queues
+                # keeper runs FIFO inside the `keep-gd-conversation` group, so
+                # a stuck head stalls every later run behind it.  Cancel every
+                # queued keeper run past the limit, not just the newest.
+                qrows=$(gh api \
+                          "repos/$GITHUB_REPOSITORY/actions/workflows/$KEEPER/runs?status=queued&per_page=30" \
+                          --jq '.workflow_runs[] | [.id, .created_at] | @tsv' 2>/dev/null || true)
+                need=0
+                set -- $qrows
+                while [ "$#" -ge 2 ]; do
+                  qid=$1
+                  qts=$2
+                  shift 2
+                  qage=$(( ( $(date -u +%s) - $(date -u -d "$qts" +%s) ) / 60 ))
+                  if [ "$qage" -ge "$QUEUE_LIMIT_MINUTES" ]; then
+                    echo "queued keeper run ${qid} is ${qage} min old - cancelling"
+                    gh api -X POST \
+                      "repos/$GITHUB_REPOSITORY/actions/runs/$qid/cancel" \
+                      >/dev/null 2>&1 || echo "::warning::cancel of ${qid} failed"
+                    need=1
+                  fi
+                done
+                if [ "$need" = "0" ]; then
                   echo "the keeper is queued - nothing to do"
-                  need=0
                 fi ;;
               *)
                 if [ "$age" -lt "$STALE_MINUTES" ] && [ "$cc" != "failure" ]; then

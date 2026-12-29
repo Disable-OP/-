@@ -72,13 +72,25 @@ jobs:
               stale=0
               case "$status" in
                 queued|waiting|pending|requested)
-                  if [ "$age" -ge "$QUEUE_LIMIT_MINUTES" ]; then
-                    echo "$wf: run $run_id stuck in the queue for ${age}m - cancelling"
-                    gh api -X POST \
-                      "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" \
-                      >/dev/null 2>&1 || echo "::warning::cancel of $run_id failed"
-                    stale=1
-                  fi ;;
+                  # FIFO inside the concurrency group: cancel every queued run
+                  # past the limit, not just the newest.
+                  qrows=$(gh api \
+                            "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?status=queued&per_page=30" \
+                            --jq '.workflow_runs[] | [.id, .created_at] | @tsv' 2>/dev/null || true)
+                  set -- $qrows
+                  while [ "$#" -ge 2 ]; do
+                    qid=$1
+                    qts=$2
+                    shift 2
+                    qage=$(( (now - $(date -d "$qts" +%s)) / 60 ))
+                    if [ "$qage" -ge "$QUEUE_LIMIT_MINUTES" ]; then
+                      echo "$wf: queued run ${qid} is ${qage}m old - cancelling"
+                      gh api -X POST \
+                        "repos/$GITHUB_REPOSITORY/actions/runs/$qid/cancel" \
+                        >/dev/null 2>&1 || echo "::warning::cancel of ${qid} failed"
+                      stale=1
+                    fi
+                  done ;;
                 in_progress) : ;;
                 *)
                   if [ "$age" -ge "$STALE_MINUTES" ]; then stale=1; fi ;;
