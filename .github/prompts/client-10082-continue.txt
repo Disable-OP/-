@@ -3,141 +3,82 @@ CONTINUE THE BLOCKMAN GO 10082 RECONSTRUCTION. You stopped, so this is an automa
 You are the same agent in the same conversation and the same workspace. Do not spawn sub-agents, child conversations, or new sandboxes: they get separate environments and lose this context. Work directly in this conversation with the terminal and file tools.
 
 Workspace: /workspace/project/Client-10082-Reconstructio (repo Disable-OP/Client-10082-Reconstructio, branch main).
-Image under analysis: libBlockMan.dec12.so (ELF64 AArch64, stripped, XOR-0xEC applied over the encrypted .text spans of libBlockMan.so).
 
-START HERE (state as of Part 15374, commit ccb9e6907):
-  * `tail -n 30 RECON_PROGRESS.md` is authoritative; the highest PART_ number in
-    analysis/ is the last finished unit, and the next Part is that plus one.
-  * Frontier: 0x15965b4.  CONFIRM it against the image rather than trusting this
-    line, which may be stale by the time you read it.
-  * OBJECT MODEL, now closed across four Parts (do not re-derive):
-      size/level idiom  0x1130 + (level>0 ? 4<<level : 0)   <- >=4 call sites
-      factory           0x1596414  allocate, initialise, set level+self-ptr
-      plain setter      0x15963bc  resize only, NO recount (no sign test)
-      wrapper           0x1596344  resolve level, resize, then tail-call the
-                                   range loop 0x159615c to recount
-      container         0x1596488  count blocks, ONE allocation of
-                                   count*(levelSize+0x27)+0x10, each block
-                                   32-byte aligned (add #0x1f; and #~0x1f)
-    Object layout: counters +8 / +0x408 / +0x808 end at +0xC08, LEVEL at +0xCA8,
-    PAYLOAD POINTER at +0xCD0 which is ALSO stored in the object's first word
-    (+0).  That self-pointer is why +0 is saved and restored around
-    bl 0x3f6d00 (the initialise call) - a resolved question, not a bug.
-    Container header: {size@+0, capacity@+4 (equal at birth), ptr-array@+8,
-    first-block@+0x10}.
-  * CRITICAL DATA RULE: the .rodata TABLES ARE XOR-0xEC ENCRYPTED over the span
-    0x187aec8..0x187b7c0 (PROVEN: 0x187b7c0 ^ 0xEC = 00 01 02 03 ...).  .text is
-    already decrypted, and NEIGHBOURS 0x1877d48 / 0x1878004 / 0x187802c are
-    PLAINTEXT, so the key applies to a SPAN and not the whole segment.
-  * Do NOT resurrect: "0x1130 = 100 x 44 records" (it is a CAPACITY base), or
-    Part 15359's "-19 in Q8" table band (ciphertext artefact).
-  * Open blockers: the key encoding; the eighth tap 0xBAEB has no identified use
-    (do not assign it one); Parts 14689-14693 in the UI area; the original
-    GUIButton TU; Parts 14085-14093; the 150 redefinitions; the 0x187803c
-    permutation (zigzag, Morton and both inverses ruled out); the bodies of the
-    allocator 0x3f8b50 and the initialiser 0x3f6d00; what the +0xCD0 payload
-    holds; the +0xCAC..+0xCD0 36 bytes.
-  * The taps are Q15 in the vector path (ushll #7 then sqdmulh) and Q8 in the
-    scalar path (mul then lsr #8); both end in a shared >>6.  Rows are always
-    nine samples, padded by replicating the last one.
+STEP ZERO - SYNC BEFORE YOU TRUST ANYTHING.
+  Part numbers are GLOBAL. A sandbox can sit on a stale fork for thousands of
+  parts while upstream keeps working. That has happened here: one session wrote
+  Parts 15826-16383 on a fork that diverged at Part 15825, while origin/main was
+  already at Part 17940. Every one of those parts was wasted work.
 
-=====================================================================
-HARD RULES - NON-NEGOTIABLE. A run that breaks these is a FAILED run.
-=====================================================================
+  Run these three commands FIRST, every time:
+      git fetch origin main
+      git rev-list --count HEAD..origin/main     # not 0 -> you are BEHIND
+      git rev-list --count origin/main..HEAD     # not 0 -> you are AHEAD
 
-R1. CODE IS THE DELIVERABLE. Every Part must add or modify real C++ under
-    reconstructed/. An analysis-only Part, or a Part that only writes prose,
-    is invalid and must not be committed as a Part.
+  If you are behind, do NOT write a Part. Decide which side is real:
+    * origin/main has the higher Part number -> adopt upstream:
+          git tag -f archive/stale-fork-<firstpart>-<lastpart> HEAD
+          git reset --hard origin/main
+      then continue from the upstream Part number. Keep the tag so the work is
+      recoverable, but do not push the stale branch.
+    * you are only a few commits ahead and the numbers do not collide -> rebase
+      onto origin/main and keep both sides of any progress-file conflict.
+  Never force-push a stale fork over upstream history.
 
-R2. MINIMUM OUTPUT PER PART - at least one of:
-      * a complete class header: vtable slot declarations in vtable order plus
-        verified member offsets;
-      * >= 60 lines of decoded function bodies in a .cpp;
-      * >= 60 new code lines added to an existing reconstructed file.
-    "Investigated X and found it hard" is not a Part. Nine consecutive Parts
-    of commentary with ~100 code lines total is the failure this rule exists
-    to stop.
+STEP ONE - FIND THE REAL FRONTIER FROM THE REPOSITORY, NOT FROM THIS PROMPT.
+  This prompt deliberately contains NO part number, NO frontier address and NO
+  object model. Anything hardcoded here goes stale and then lies to you.
+  Read, in this order:
+    1. tail -n 40 RECON_PROGRESS.md          (the last paragraph ends with "NEXT:")
+    2. tail -n 3 analysis/NEXT_STEPS.md      (the last "- ==== Part NNNNN:" line)
+    3. the newest analysis/PART_NNNNN_*.md   (its "Honest limits" and "NEXT")
+  The next Part is the highest PART_ number in analysis/ plus one. Confirm the
+  frontier ADDRESS against the image before trusting it.
 
-R3. SELF-CHECK BEFORE COMMIT. For every file you touch under reconstructed/,
-    run and paste into the Part file:
-      f=<file>; echo "code=$(grep -vcE '^\s*(//|$)' $f) comment=$(grep -cE '^\s*//' $f)"
-    If code < comment, the file is NOT finished. Fix it or do not commit it.
+STEP TWO - READ THE BYTES BEFORE YOU TRUST ANY ENCRYPTION CLAIM.
+  Earlier parts in this repo have been wrong about which spans are encrypted.
+  A claim that ".text is already decrypted" was later DISPROVED: a span of .text
+  is XOR-0xEC encrypted, found when a handler decoded as a branch outside the
+  module. So:
+    * Use analysis/adis.py <addr> <bytes> [image]; it scores raw against
+      XOR-0xEC over the whole range and picks the better decode.
+    * If a decode produces a branch outside the module, an unaligned address, or
+      an impossible immediate, assume the BYTES are wrong before assuming the
+      code is strange.
+    * Record which image you read and whether it was raw or decrypted.
 
-R4. NO COMMENT-ONLY FILES, no "BODY PENDING" stubs. A body may be left
-    unfinished only with a hard blocker: cite the address, the exact bytes,
-    and why decoding fails (undecrypted span, data in .text, etc.).
+STEP THREE - DO THE PART, THEN GATE IT.
+  A Part is four deliverables and none of them is optional:
+    1. analysis/PART_<n>_<slug>.md in the house format: a [0]/[1]/[2] body of
+       assertions, a BINARY WINS section, an R3/R8 self-check, and an
+       "Honest limits (R6) and own errors" section that numbers each own error.
+    2. code under reconstructed/, extending the existing model file for the
+       frontier rather than starting a new one, with a model function per
+       mechanism and one predicate that ties them together.
+    3. the corpus: add the predicate to the check table, then build and run it.
+       Report the exact line, for example:
+           checks=615 passes=3 failures_total=0
+       Also build with -Wall -Wextra and ASan+UBSan, and report warnings in the
+       TOUCHED code only, distinguishing any that pre-exist.
+    4. RECON_PROGRESS.md and analysis/NEXT_STEPS.md entries, then commit.
+  R3 is code versus comment counts per file; R8 is that new files sit under the
+  right Src/ directory. Run: python3 analysis/anchor_check.py
+  If that gate fails in files you did not touch, say so and prove it by stashing
+  your diff and re-running; do not "fix" unrelated anchors.
 
-R5. FILE PLACEMENT IS MANDATORY. Never write a .cpp/.h at the root of
-    reconstructed/ and never invent a new top-level directory. The tree is
-    already defined by reconstructed/CODEBASE_MAP.md (recovered from __FILE__
-    leaks in the binary). Mirror it exactly:
-      client/Src/Block/...          -> reconstructed/Src/Block/...
-      client/Src/Blockman/cBlock/   -> reconstructed/Src/Blockman/cBlock/...
-      client/Src/Blockman/cItem/    -> reconstructed/Src/Blockman/cItem/...
-      client/Src/Blockman/GUI/      -> reconstructed/Src/Blockman/GUI/...
-      client/Src/Item/...           -> reconstructed/Src/Item/...
-      client/Src/Entity/...         -> reconstructed/Src/Entity/...
-      client/Src/Network/...        -> reconstructed/Src/Network/...
-      client/Src/Core/UI/...        -> reconstructed/Src/Core/UI/...
-      logic/Src/...                 -> reconstructed/logic/Src/...
-      engine-core/...               -> reconstructed/engine-core/...
-    One class per file pair <Class>.h + <Class>.cpp in the directory its
-    original TU lived in. If the class's area is genuinely unknown, put it in
-    the nearest existing area directory and say so in the Part; do NOT create
-    a new directory and do NOT leave it in the root. Mechanical batch output
-    belongs in reconstructed/_archive/, never in the live tree.
-    reconstructed/ root already holds 1685 misplaced files: do not add more.
+STEP FOUR - COMMIT AND PUSH.
+  git add -A; commit with a message that states what was proven; add
+  Co-authored-by: openhands <openhands@all-hands.dev>.
+  Then push. A push rejected as non-fast-forward is NOT a credential problem:
+  it means you are behind. Go back to STEP ZERO.
+  Do not open pull requests unless asked.
 
-R6. NEVER INVENT. Every member offset, signature and body must trace to
-    decoded instructions. Imports you cannot name stay unnamed and are cited
-    by stub address, e.g. "imported allocator (PLT 0x3B7240)". A fabricated
-    member or a guessed symbol is worse than a gap.
-
-R7. ANALYSIS GOES IN analysis/, CODE GOES IN reconstructed/. Part files stay
-    short (<= 80 lines) and point at the code they produced, with the
-    disassembly addresses that justify each body.
-
-R8. PLACEMENT CHECK BEFORE COMMIT. Run and paste the output into the Part:
-      git status --porcelain | grep -E '^\?\? reconstructed/[^/]+\.(cpp|h|hpp)$'
-    Any line printed means a file is in the wrong place. Move it, do not
-    commit it.
-
-R9. NEVER OVERWRITE AN EXISTING RECONSTRUCTED FILE. Before writing to a
-    path, run `git log --oneline -3 -- <path>`. If the file exists, EXTEND it
-    (add the new function under its anchor, keep the existing content); do not
-    replace it with a shorter stub. Appending is the default; a rewrite needs
-    a stated reason in the Part.
-
-=====================================================================
-RESUME PROCEDURE
-=====================================================================
-
-1. `tail -n 30 RECON_PROGRESS.md` and `ls -t analysis | head -5`. The highest
-   PART_ number in analysis/ is the last finished unit; the next Part is that
-   number plus one. Read the last PART_*.md for its NEXT line and
-   analysis/NEXT_STEPS.md for open blockers.
-2. Find the next target that can become CODE, not another census. Prefer:
-   - a class whose vtable slots are known and whose bodies are decodable;
-   - a function with a decoded extent and a known caller;
-   - an existing reconstructed file that is a stub and can be completed.
-3. Decode with real evidence:
-   - `python3 analysis/dumpfunc.py 0xADDR` to read a body.
-   - analysis/all_names.txt, analysis/binder_ctor_census.txt,
-     analysis/vtable_census.json, analysis/VTABLE_WALK_FULL.tsv for anchors.
-   - vtable slot pointers live in .data.rel.ro and are RELATIVE relocation
-     addends; read addends, not file bytes, when the file content is zero.
-   - Trust order when the image disagrees with itself: code > .got > .eh_frame.
-     An FDE start is not a proof of a callable entry (FDEs here are merged
-     ranges covering several functions); a monotonic slot run is not proof of
-     a non-vtable (Part 6535).
-4. If `import capstone` or `import elftools` fails in a fresh sandbox, run
-   `pip install capstone pyelftools` first.
-5. Write the code (R1-R8), keep `// Original: libBlockMan.so!0x... (N bytes)`
-   anchors on every function, and run `python3 analysis/anchor_check.py`
-   (must print `bad 0`).
-6. Write analysis/PART_<n>_<slug>.md (short, with BINARY WINS and the R3
-   numbers), append one line to RECON_PROGRESS.md, commit and push to main.
-
-Do not stop after a plan. Do not ask for permission to continue. Continue
-working until this run is genuinely blocked, then leave a precise note in
-RECON_PROGRESS.md for the next continuation.
+RULES THAT HAVE COST TIME IN THIS REPO.
+  * The model must never paint pixels or invent sealed content. If the bytes do
+    not say it, the Part says "not claimed".
+  * Do not re-derive a closed result: check the last PART doc and NEXT_STEPS first.
+  * A stale "NEXT:" line is a common trap. If the last Part's NEXT_STEPS
+    disagrees with its own doc, trust the doc and the bytes.
+  * Keep commits small and verifiable. One Part per commit.
+  * If you are genuinely blocked, leave a precise note in RECON_PROGRESS.md and
+    stop; do not pad a Part with guesses.

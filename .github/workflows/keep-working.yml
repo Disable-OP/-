@@ -58,8 +58,19 @@ name: Keep OpenHands conversation working
 #
 # Continuation prompt:
 #   Versioned in .github/prompts/client-10082-continue.txt and passed with
-#   --prompt-file.  It derives the next Part number from analysis/ instead of
-#   naming one, so a new chat resumes from the real repository state.
+#   --prompt-file.  It contains NO part number, NO frontier address and NO
+#   object model, because hardcoded state goes stale and then misleads: the
+#   previous version said "state as of Part 15374" and asserted that .text was
+#   already decrypted, which a later Part disproved.  The prompt now makes the
+#   agent run `git fetch` and compare ahead/behind BEFORE it writes anything.
+#   That guard exists because a sandbox once wrote Parts 15826-16383 on a fork
+#   that diverged at Part 15825 while origin/main was at Part 17940.
+#
+#   The pin below is a FALLBACK ONLY.  --prefer-newest is passed on every call
+#   and discovery wins whenever a live conversation for the repository exists
+#   (see keep_working_cloud.py, the `if args.repo and (args.prefer_newest or
+#   not target)` branch), so a new chat is followed and an old pin cannot
+#   strand it.
 
 on:
   schedule:
