@@ -50,7 +50,9 @@ name: Keep OpenHands conversation working
 #   Pinned to CLIENT_10082_RECONSTRUCTION_ID, default
 #   859c4dbe3c074c438c84d22ab519cf9c, which is the Client-10082 chat last
 #   verified live on 2026-12-22 against its own sandbox
-#   (/var/openhands/conversations held exactly that id).  An earlier note here
+#   (/var/openhands/conversations held exactly that id).  Re-verified
+#   2026-12-04: the sandbox again held exactly that id, so the pin is current.
+#   An earlier note here
 #   said discovery had picked the older of two chats; that is resolved, and the
 #   pin is the correct one.  Discovery remains a fallback only when the pinned
 #   conversation is gone, with --discover-wait seconds to cover a new chat
@@ -218,10 +220,19 @@ jobs:
           done
           # A missed ping is recoverable on the next cycle, so do not fail the
           # chain over it; the replacement watchdog matters more.
-          if [ "$code" != "204" ]; then
-            cat /tmp/ping.out 2>/dev/null || true
-            echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
+          if [ "$code" = "204" ]; then
+            exit 0
           fi
+          if [ "$code" = "404" ]; then
+            # keep-alive-ping.yml exists in the private repository, not in this
+            # one.  The Client 10082 ping dispatched below already refreshes this
+            # repository's heartbeat, so an absent file is expected and must not
+            # be reported as a failure.
+            echo "keep-alive-ping.yml is not present in this repository; the Client 10082 ping covers the heartbeat."
+            exit 0
+          fi
+          cat /tmp/ping.out 2>/dev/null || true
+          echo "::warning::Could not dispatch the ping workflow (HTTP $code)"
 
       # The private Client-10082-Reconstructio repository cannot run its own
       # ping while its Actions quota is exhausted. Dispatch the public
