@@ -10,6 +10,12 @@ name: Keep Client 10082 sandbox alive (5-minute ping)
 # --prefer-newest makes the touch follow the newest live Client-10082 chat, so a
 # NEW CHAT is kept alive instead of stranding on a pinned id that a later chat
 # replaces.  The pin below stays as the last-resort fallback.
+#
+# The pin is a LITERAL, not `vars.CLIENT_10082_RECONSTRUCTION_ID || <literal>`.
+# A repository variable silently overrides a literal, and a stale variable is
+# precisely how a new chat gets stranded: the fallback never applies because the
+# variable is set, just to the previous chat.  Re-pinning is therefore a one-line
+# commit, which is visible in the history, instead of an invisible repo setting.
 
 on:
   schedule:
@@ -34,7 +40,7 @@ jobs:
       - name: Touch the Client 10082 sandbox
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_CONVERSATION_ID: '859c4dbe3c074c438c84d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::error::OPENHANDS_API_KEY secret is not set; the sandbox will be reaped."

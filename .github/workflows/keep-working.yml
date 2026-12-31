@@ -113,8 +113,9 @@ jobs:
       - name: Report conversation and sandbox status
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          # Pinned target; discovery is only the fallback if this chat is gone.
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          # Pinned target (literal, deliberately not a repo variable: a stale
+          # variable overrides the literal and strands a new chat).
+          OH_CONVERSATION_ID: '859c4dbe3c074c438c84d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "OPENHANDS_API_KEY secret is not set; skipping." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -134,7 +135,7 @@ jobs:
         if: always()
         env:
           OPENHANDS_API_KEY: ${{ secrets.OPENHANDS_API_KEY }}
-          OH_CONVERSATION_ID: ${{ vars.CLIENT_10082_RECONSTRUCTION_ID || '859c4dbe3c074c438c84d22ab519cf9c' }}
+          OH_CONVERSATION_ID: '859c4dbe3c074c438c84d22ab519cf9c'
         run: |
           if [ -z "$OPENHANDS_API_KEY" ]; then
             echo "::warning::OPENHANDS_API_KEY secret is not set; skipping."
